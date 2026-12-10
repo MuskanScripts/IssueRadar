@@ -477,6 +477,84 @@ class DailyActivity(Base):
     commits: Mapped[int] = mapped_column(Integer, default=0)
 
 
+class TrendingRepo(Base):
+    """A public GitHub repo FirstPR tracks for the global Trending ranking.
+
+    Found by GitHub search once a day and refreshed every hour. Identified by
+    GitHub's own id, so a renamed or transferred repo stays one row.
+    """
+
+    __tablename__ = "trending_repos"
+
+    github_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    node_id: Mapped[str] = mapped_column(String(100))
+    full_name: Mapped[str] = mapped_column(String(200), index=True)
+    description: Mapped[str | None] = mapped_column(Text)
+    language: Mapped[str | None] = mapped_column(String(100))
+    stars: Mapped[int] = mapped_column(Integer, default=0)
+    forks: Mapped[int] = mapped_column(Integer, default=0)
+    open_issues: Mapped[int] = mapped_column(Integer, default=0)
+    # Open issues labelled "good first issue"; None until the first refresh.
+    good_first_issues: Mapped[int | None] = mapped_column(Integer)
+    # Open issues labelled "help wanted"; None until the first refresh.
+    help_wanted: Mapped[int | None] = mapped_column(Integer)
+    # Commits on the default branch in the last 7 days.
+    commits_week: Mapped[int | None] = mapped_column(Integer)
+    html_url: Mapped[str | None] = mapped_column(String(500))
+    avatar_url: Mapped[str | None] = mapped_column(String(500))
+    archived: Mapped[bool] = mapped_column(Boolean, default=False)
+    fork: Mapped[bool] = mapped_column(Boolean, default=False)
+    repo_created_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    pushed_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    first_seen_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    # Last time a search returned it. Repos no search finds for a month stop being refreshed.
+    last_found_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    refreshed_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+
+
+class TrendingHourly(Base):
+    """Stars once an hour, kept two days, for the "today" window."""
+
+    __tablename__ = "trending_hourly"
+
+    github_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    taken_at: Mapped[datetime] = mapped_column(UTCDateTime, primary_key=True)
+    stars: Mapped[int] = mapped_column(Integer)
+    forks: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class TrendingDaily(Base):
+    """The first star count seen each UTC day, kept 35 days, for the week and month windows."""
+
+    __tablename__ = "trending_daily"
+
+    github_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    day: Mapped[str] = mapped_column(String(10), primary_key=True)  # YYYY-MM-DD
+    stars: Mapped[int] = mapped_column(Integer)
+    forks: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class TrendingRank(Base):
+    """One global ranking per window and language, rebuilt every hour, read by everyone."""
+
+    __tablename__ = "trending_ranks"
+
+    window: Mapped[str] = mapped_column(String(10), primary_key=True)  # day, week, month
+    language: Mapped[str] = mapped_column(String(100), primary_key=True)  # "" = all
+    rank: Mapped[int] = mapped_column(Integer, primary_key=True)
+    github_id: Mapped[int] = mapped_column(BigInteger)
+    stars_gained: Mapped[int] = mapped_column(Integer)
+    forks_gained: Mapped[int] = mapped_column(Integer, default=0)
+    # The trending score T, 0 to 1 (see firstpr_platform.trending).
+    score: Mapped[float] = mapped_column(Float, default=0.0)
+    # "growth": counted from our own snapshots; "new": created inside the window,
+    # so all its stars are new.
+    method: Mapped[str] = mapped_column(String(10))
+    # When the gain is measured from: the window start, or later while history builds up.
+    since: Mapped[datetime] = mapped_column(UTCDateTime)
+    computed_at: Mapped[datetime] = mapped_column(UTCDateTime)
+
+
 def session_factory(engine: AsyncEngine) -> async_sessionmaker[AsyncSession]:
     return async_sessionmaker(engine, expire_on_commit=False)
 

@@ -54,6 +54,11 @@ class Settings(BaseSettings):
     # repos it did finish are always saved.
     sync_time_budget_seconds: int = 20 * 60
 
+    # Trending repos with beginner issues that join the shared catalogue: at most this
+    # many a day, and this many in total, so the catalogue sync keeps up.
+    trending_catalogue_per_day: int = 5
+    trending_catalogue_cap: int = 50
+
     # Personal syncs only run for people who used the site in this many days.
     active_days: int = 14
     # Stop starting new requests when this share of a token's hourly limit is left.

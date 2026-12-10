@@ -15,7 +15,16 @@ from sqlalchemy.orm import Session as OrmSession
 from conftest import add_card, csrf, sign_in
 from firstpr_api import public
 from firstpr_platform.analytics import Analytics
-from firstpr_platform.db import Profile, Reservation, TrackedPull, User, Workspace
+from firstpr_platform.db import (
+    CatalogueRepo,
+    Profile,
+    Reservation,
+    TrackedPull,
+    TrendingRank,
+    TrendingRepo,
+    User,
+    Workspace,
+)
 
 
 def merged_pull(sync_db: OrmSession, uid: int, number: int, days_ago: int) -> None:
@@ -178,3 +187,78 @@ def test_the_funnel_links_the_visitor_to_the_user(client: TestClient) -> None:
     assert ("$identify", "user:1") in names and ("signed_in", "user:1") in names
     identify = next(e for e in sent if e["event"] == "$identify")
     assert identify["properties"]["$anon_distinct_id"] == "anon-12345678"
+
+
+def test_trending_repos_are_one_global_ranking(client: TestClient, sync_db: OrmSession) -> None:
+    now = datetime.now(UTC)
+    for gid, name, lang, stars in [
+        (1, "a/rust-thing", "Rust", 2400),
+        (2, "b/py-lib", "Python", 900),
+    ]:
+        sync_db.add(
+            TrendingRepo(
+                github_id=gid,
+                node_id=f"R_{gid}",
+                full_name=name,
+                language=lang,
+                stars=stars,
+                forks=10,
+                open_issues=3,
+                good_first_issues=4,
+                help_wanted=1,
+                commits_week=7,
+                archived=False,
+                fork=False,
+                first_seen_at=now - timedelta(days=3),
+                last_found_at=now,
+                refreshed_at=now,
+            )
+        )
+    for rank, (gid, gained, score, lang) in enumerate(
+        [(1, 600, 0.9, ""), (2, 50, 0.3, "")], start=1
+    ):
+        sync_db.add(
+            TrendingRank(
+                window="week",
+                language=lang,
+                rank=rank,
+                github_id=gid,
+                stars_gained=gained,
+                forks_gained=2,
+                score=score,
+                method="growth",
+                since=now - timedelta(days=3),
+                computed_at=now,
+            )
+        )
+    sync_db.add(
+        TrendingRank(
+            window="week",
+            language="Rust",
+            rank=1,
+            github_id=1,
+            stars_gained=600,
+            forks_gained=2,
+            score=0.9,
+            method="growth",
+            since=now - timedelta(days=3),
+            computed_at=now,
+        )
+    )
+    sync_db.add(CatalogueRepo(full_name="b/py-lib", source="trending"))
+    sync_db.commit()
+
+    body = client.get("/api/v1/public/trending/repos?window=week").json()
+    assert [(r["rank"], r["repo"], r["stars_gained"], r["score"]) for r in body["repos"]] == [
+        (1, "a/rust-thing", 600, 90),
+        (2, "b/py-lib", 50, 30),
+    ]
+    assert [r["in_catalogue"] for r in body["repos"]] == [False, True]
+    assert body["tracked"] == 2 and body["languages"] == ["Rust"]
+    rust = client.get("/api/v1/public/trending/repos?window=week&language=Rust").json()
+    assert [r["repo"] for r in rust["repos"]] == ["a/rust-thing"]
+    # Signed in or not, everyone reads the same rows.
+    sign_in(client)
+    again = client.get("/api/v1/public/trending/repos?window=week").json()
+    assert again["repos"] == body["repos"]
+    assert client.get("/api/v1/public/trending/repos?window=year").status_code == 422

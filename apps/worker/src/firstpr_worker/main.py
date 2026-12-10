@@ -42,6 +42,7 @@ from firstpr_worker.jobs import (
     make_daily_picks,
     poll_workspace,
     refresh_cards,
+    refresh_trending,
     seed_catalogue,
     send_digests,
     start_workspace,
@@ -51,6 +52,7 @@ from firstpr_worker.jobs import (
     track_active_users,
     track_pull,
     track_user,
+    trending_if_empty,
 )
 from firstpr_worker.settings import Settings
 
@@ -112,6 +114,7 @@ async def startup(ctx: dict[str, Any]) -> None:
     await heartbeat(ctx)
     await seed_catalogue(ctx)
     await cards_if_empty(ctx)
+    await trending_if_empty(ctx)
 
 
 async def shutdown(ctx: dict[str, Any]) -> None:
@@ -144,6 +147,7 @@ class WorkerSettings:
         func(flush_activity, keep_result=0),
         func(check_opt_outs, keep_result=0, timeout=30 * 60),
         func(forget_user, keep_result=0),
+        func(refresh_trending, keep_result=0, timeout=20 * 60),
     ]
     # Scheduled runs do not take the timeout given to func() above; without their
     # own they are stopped after arq's default of 5 minutes.
@@ -173,6 +177,8 @@ class WorkerSettings:
         cron(send_digests, minute=25, second=0, timeout=10 * 60, unique=True, keep_result=0),
         cron(flush_activity, minute=set(range(1, 60, 10)), second=30, unique=True, keep_result=0),
         # Hourly, but each repo is read at most once a day.
+        # Hourly; searches GitHub only once a day.
+        cron(refresh_trending, minute=35, second=0, timeout=20 * 60, unique=True, keep_result=0),
         cron(check_opt_outs, minute=50, second=0, timeout=30 * 60, unique=True, keep_result=0),
     ]
     on_startup = startup

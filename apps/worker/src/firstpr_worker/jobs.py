@@ -19,7 +19,7 @@ import httpx
 import yaml
 from sqlalchemy import delete, func, select
 
-from firstpr_platform import accounts, notify, picks, plan, progress, workspaces
+from firstpr_platform import accounts, notify, picks, plan, progress, trending, workspaces
 from firstpr_platform.analytics import Analytics
 from firstpr_platform.analytics import user_id as analytics_user
 from firstpr_platform.db import (
@@ -31,6 +31,7 @@ from firstpr_platform.db import (
     RepoSync,
     Session,
     TrackedPull,
+    TrendingRepo,
     User,
     Watch,
     WebhookEvent,
@@ -47,6 +48,8 @@ from firstpr_worker.catalogue import (
     engine_user_id,
     pack_repos,
 )
+from issueradar.github import GitHubClient
+from issueradar.github.errors import GitHubError as EngineGitHubError
 from issueradar.sync.normalize import parse_time
 
 # Must match BUDGET_PREFIX in apps/api.
@@ -859,3 +862,95 @@ async def forget_user(ctx: dict[str, Any], user_id: int) -> str:
     """After someone deleted their account: drop their list from the engine's database too."""
     ctx["catalogue"].clear_watchlist(engine_user_id(user_id))
     return "forgotten"
+
+
+# ------------------------------------------------------------- trending
+
+TRENDING_FOUND_KEY = "firstpr:trending:searched"
+# Search runs once a day; the hourly refresh only reads the repos already found.
+TRENDING_SEARCH_EVERY = 20 * 3600
+
+
+def _trending_client(ctx: dict[str, Any], token: str) -> GitHubClient:
+    make = ctx.get("trending_client")
+    if make is not None:
+        return make(token)  # type: ignore[no-any-return]
+    catalogue = ctx["catalogue"]
+    return GitHubClient(catalogue.settings.github, token, transport=catalogue.transport)
+
+
+async def refresh_trending(ctx: dict[str, Any]) -> str:
+    """Hourly: find candidates (once a day), refresh their stars, rebuild the global ranking.
+
+    Reads only, with the app's own token: about 36 searches a day and one
+    GraphQL query per 100 repos an hour.
+    """
+    tokens = ctx.get("app_tokens")
+    if tokens is None:
+        return "skipped: the GitHub App is not set up"
+    if not await _lock(ctx, "trending"):
+        return "skipped: already running"
+    try:
+        now = utcnow()
+        token = await tokens.token()
+        found = new = refreshed = 0
+        async with _trending_client(ctx, token) as gh:
+            if not await ctx["redis"].get(TRENDING_FOUND_KEY):
+                items: list[dict[str, Any]] = []
+                for search in trending.searches(now.date()):
+                    for page in range(1, search.pages + 1):
+                        try:
+                            resp = await gh.get(
+                                "/search/repositories",
+                                params={
+                                    "q": search.query,
+                                    "sort": "stars",
+                                    "order": "desc",
+                                    "per_page": 100,
+                                    "page": page,
+                                },
+                                conditional=False,
+                            )
+                        except EngineGitHubError:
+                            break  # one failed search must not stop the others
+                        batch = (resp.data or {}).get("items") or []
+                        items += [trending.from_search(i) for i in batch]
+                        if len(batch) < 100:
+                            break
+                async with ctx["db"]() as db:
+                    new = await trending.upsert_found(db, items, now)
+                    await db.commit()
+                found = len({i["github_id"] for i in items})
+                await ctx["redis"].set(TRENDING_FOUND_KEY, "1", ex=TRENDING_SEARCH_EVERY)
+            async with ctx["db"]() as db:
+                ids = await trending.to_refresh(db, now)
+            nodes: list[dict[str, Any]] = []
+            for start in range(0, len(ids), trending.NODES_PER_QUERY):
+                chunk = ids[start : start + trending.NODES_PER_QUERY]
+                since = (now - timedelta(days=trending.ACTIVITY_DAYS)).isoformat()
+                data = await gh.graphql(trending.REFRESH_QUERY, {"ids": chunk, "since": since})
+                nodes += [n for n in (data or {}).get("nodes") or [] if n]
+        async with ctx["db"]() as db:
+            refreshed = await trending.apply_refresh(db, nodes, now)
+            await trending.prune(db, now)
+            ranks = await trending.compute_ranks(db, now)
+            settings = ctx["settings"]
+            added = await trending.feed_catalogue(
+                db, now, settings.trending_catalogue_per_day, settings.trending_catalogue_cap
+            )
+            await db.commit()
+    finally:
+        await _unlock(ctx, "trending")
+    return (
+        f"searched {found} ({new} new), refreshed {refreshed}, "
+        f"ranked {ranks.get('week', 0)} for the week, added {len(added)} to the catalogue"
+    )
+
+
+async def trending_if_empty(ctx: dict[str, Any]) -> bool:
+    """Queue a first Trending run when nothing has been found yet, e.g. right after deploy."""
+    async with ctx["db"]() as db:
+        if await db.scalar(select(func.count()).select_from(TrendingRepo)):
+            return False
+    await ctx["redis"].enqueue_job("refresh_trending", _job_id="refresh-trending")
+    return True
