@@ -8,6 +8,7 @@ from typing import Any
 from fake_user_github import FakeUserGitHub
 from sqlalchemy.orm import Session as OrmSession
 from test_jobs import add_user
+from test_trending_job import with_fake
 
 from firstpr_platform import workspaces
 from firstpr_platform.crypto import TokenBox
@@ -113,6 +114,7 @@ async def test_scheduled_jobs_never_write_to_github(
         "send_digests",
         "flush_activity",
         "check_opt_outs",
+        "refresh_trending",
     }
     await jobs.sync_catalogue(ctx)
     await jobs.sync_active_users(ctx)
@@ -126,5 +128,8 @@ async def test_scheduled_jobs_never_write_to_github(
     await jobs.send_digests(ctx)
     await jobs.flush_activity(ctx)
     await jobs.check_opt_outs(ctx)
+    trending_github = with_fake(ctx)
+    await jobs.refresh_trending(ctx)
     assert any(method == "GET" for method, _ in user_github.calls)
     assert user_github.writes == []
+    assert trending_github.searches > 0 and trending_github.writes == 0

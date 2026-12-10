@@ -51,6 +51,36 @@ export type Trending = {
   merged: MergedItem[];
 };
 
+export type TrendingRepo = {
+  rank: number;
+  repo: string;
+  description: string | null;
+  language: string | null;
+  stars: number;
+  stars_gained: number;
+  forks_gained: number;
+  score: number;
+  help_wanted: number | null;
+  commits_week: number | null;
+  method: "growth" | "new";
+  since: string;
+  forks: number;
+  good_first_issues: number | null;
+  url: string | null;
+  avatar_url: string | null;
+  in_catalogue: boolean;
+};
+
+export type TrendingRepos = {
+  window: "day" | "week" | "month";
+  language: string;
+  computed_at: string | null;
+  tracked: number;
+  tracking_since: string | null;
+  languages: string[];
+  repos: TrendingRepo[];
+};
+
 export type PublicProfile = {
   handle: string;
   name: string | null;

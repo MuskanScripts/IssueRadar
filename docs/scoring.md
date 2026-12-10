@@ -167,7 +167,46 @@ low_competition = 1 - min(comments / 10, 1), halved for LIKELY_FREE
 A repo with no health score yet counts as 50. Each ranked issue also gets one
 line saying why it is there, built from the parts that stand out.
 
-## 6. Checking the engines
+## 6. Trending (hosted platform)
+
+Code: [`firstpr_platform/trending.py`](../packages/platform/src/firstpr_platform/trending.py)
+
+GitHub has no Trending API, so the ranking is built from official APIs:
+
+1. **Candidates**, once a day, from the Search API (about 36 requests): the
+   top 1,000 repos created in the last 30 days with over 50 stars, and for
+   each of 13 languages the top 100 active repos with over 1,000 stars and the
+   top 100 repos created in the last 90 days. Each is stored once, by GitHub's
+   repo id, so a renamed repo stays one row. Repos no search returns for 30
+   days stop being refreshed.
+2. **Snapshots**, every hour: one GraphQL query per 100 candidates reads
+   stars, forks, open "good first issue" and "help wanted" issues and commits
+   on the default branch in the last 7 days. Star and fork counts are kept
+   hourly for two days and daily (the first count of the UTC day) for 35 days.
+3. **Gains** for each window (day 24 h, week 7 days, month 30 days): current
+   count minus the count at the window's start. A repo created inside the
+   window counts everything (`new`). While history is shorter than the window,
+   the gain is measured from the first snapshot and the page says "measured
+   since" that date. Archived repos, forks and repos with no star gain are
+   left out.
+4. **Score**, for the repos that gained stars in that window:
+
+   ```
+   T = 0.5 N(stars gained) + 0.2 N(forks gained) + 0.2 N(commits, 7 days)
+     + 0.1 N(good first issues + help wanted)
+   N(x) = (log(1 + x) - min) / (max - min), over that window's candidates
+   ```
+
+   The log keeps one viral repo from pushing every other score close to 0.
+   T is between 0 and 1, shown as 0 to 100, and the list is sorted by it. A
+   language list is the global list filtered, with the same scores.
+
+Everyone reads the same `trending_ranks` rows. The week's top repos with at
+least 3 good first issues join the shared catalogue, at most 5 a day and 50 in
+total (`FIRSTPR_TRENDING_CATALOGUE_PER_DAY`, `FIRSTPR_TRENDING_CATALOGUE_CAP`),
+so their issues reach Explore and the daily picks.
+
+## 7. Checking the engines
 
 `firstpr eval run eval/labels.csv` compares these rules with issues you
 labelled by hand: precision and recall for FREE (strict: only FREE counts;

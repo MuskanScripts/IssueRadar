@@ -12,7 +12,7 @@ from collections.abc import Awaitable, Callable
 from datetime import date, datetime, timedelta
 from typing import Literal, TypeVar
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
 from redis.asyncio import Redis
 from sqlalchemy import func, select
@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from firstpr_api.deps import get_db, get_redis
 from firstpr_platform import picks, progress
+from firstpr_platform import trending as trending_engine
 from firstpr_platform.analytics import FROM_BROWSER
 from firstpr_platform.db import (
     ACTIVE,
@@ -28,6 +29,8 @@ from firstpr_platform.db import (
     Profile,
     Reservation,
     TrackedPull,
+    TrendingRank,
+    TrendingRepo,
     User,
     UserSkill,
     Workspace,
@@ -301,6 +304,110 @@ async def trending(
         return out
 
     return await cached(redis, f"trending:{tab}", Trending, make, CACHE_SECONDS)
+
+
+class TrendingRepoItem(BaseModel):
+    rank: int
+    repo: str
+    description: str | None
+    language: str | None
+    stars: int
+    stars_gained: int
+    forks_gained: int
+    # Trending score, 0-100: stars 50%, forks 20%, recent commits 20%, good issues 10%.
+    score: int
+    # Open "good first issue" + "help wanted" issues, and commits in the last 7 days.
+    help_wanted: int | None
+    commits_week: int | None
+    # "growth": measured from FirstPR's own star snapshots; "new": created inside the window.
+    method: str
+    # The gain is counted from here: the window start, or later while history builds up.
+    since: datetime
+    forks: int
+    good_first_issues: int | None
+    url: str | None
+    avatar_url: str | None
+    in_catalogue: bool
+
+
+class TrendingRepos(BaseModel):
+    window: str
+    language: str
+    computed_at: datetime | None
+    # How many public repos FirstPR follows for this ranking, and since when.
+    tracked: int
+    tracking_since: datetime | None
+    languages: list[str]
+    repos: list[TrendingRepoItem]
+
+
+@router.get("/trending/repos", response_model=TrendingRepos, dependencies=[Depends(rate_limit)])
+async def trending_repos(
+    window: Literal["day", "week", "month"] = "week",
+    language: str = Query(default="", max_length=100),
+    db: AsyncSession = Depends(get_db),  # noqa: B008
+    redis: Redis = Depends(get_redis),  # noqa: B008
+) -> TrendingRepos:
+    """The one global ranking of public repos gaining stars fastest. Same for everyone."""
+
+    async def make() -> TrendingRepos:
+        rows = await db.execute(
+            select(TrendingRank, TrendingRepo)
+            .join(TrendingRepo, TrendingRepo.github_id == TrendingRank.github_id)
+            .where(TrendingRank.window == window, TrendingRank.language == language)
+            .order_by(TrendingRank.rank)
+        )
+        catalogue = {n.lower() for n in await db.scalars(select(CatalogueRepo.full_name))}
+        items = [
+            TrendingRepoItem(
+                rank=rank.rank,
+                repo=repo.full_name,
+                description=repo.description,
+                language=repo.language,
+                stars=repo.stars,
+                stars_gained=rank.stars_gained,
+                forks_gained=rank.forks_gained,
+                score=round(rank.score * 100),
+                help_wanted=repo.help_wanted,
+                commits_week=repo.commits_week,
+                method=rank.method,
+                since=rank.since,
+                forks=repo.forks,
+                good_first_issues=repo.good_first_issues,
+                url=repo.html_url,
+                avatar_url=repo.avatar_url,
+                in_catalogue=repo.full_name.lower() in catalogue,
+            )
+            for rank, repo in rows.all()
+        ]
+        languages = sorted(
+            set(
+                await db.scalars(
+                    select(TrendingRank.language).where(
+                        TrendingRank.window == window, TrendingRank.language != ""
+                    )
+                )
+            ),
+            key=lambda name: (name not in trending_engine.LANGUAGES, name.lower()),
+        )
+        computed = await db.scalar(
+            select(func.max(TrendingRank.computed_at)).where(TrendingRank.window == window)
+        )
+        tracked = await db.scalar(select(func.count()).select_from(TrendingRepo)) or 0
+        since = await db.scalar(select(func.min(TrendingRepo.first_seen_at)))
+        return TrendingRepos(
+            window=window,
+            language=language,
+            computed_at=computed,
+            tracked=tracked,
+            tracking_since=since,
+            languages=languages,
+            repos=items,
+        )
+
+    return await cached(
+        redis, f"trending-repos:{window}:{language.lower()}", TrendingRepos, make, CACHE_SECONDS
+    )
 
 
 @router.get(

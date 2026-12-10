@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
-import httpx
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session as OrmSession
@@ -25,9 +24,14 @@ def onboard(client: TestClient, profile: dict[str, object] | None = None) -> Non
     assert resp.status_code == 200, resp.text
 
 
-def as_someone_else(client: TestClient, github: FakeGitHub) -> httpx.Cookies:
+Saved = list[tuple[str, str, str, str]]
+
+
+def as_someone_else(client: TestClient, github: FakeGitHub) -> Saved:
     """Sign a second person in on the same test client. Returns the first one's cookies."""
-    first = httpx.Cookies(client.cookies)
+    # Plain values, not a cookie object: newer Starlette test clients use httpx2,
+    # whose cookie store does not mix with httpx's.
+    first = [(c.name, c.value or "", c.domain, c.path) for c in client.cookies.jar]
     client.cookies.clear()
     github.user = {"id": 777, "login": "friend", "name": "Friend", "email": None}
     sign_in(client)
@@ -35,9 +39,10 @@ def as_someone_else(client: TestClient, github: FakeGitHub) -> httpx.Cookies:
     return first
 
 
-def switch_to(client: TestClient, cookies: httpx.Cookies) -> None:
+def switch_to(client: TestClient, cookies: Saved) -> None:
     client.cookies.clear()
-    client.cookies.update(cookies)
+    for name, value, domain, path in cookies:
+        client.cookies.set(name, value, domain=domain, path=path)
 
 
 def test_options_list_levels_skills_and_packs(client: TestClient) -> None:
