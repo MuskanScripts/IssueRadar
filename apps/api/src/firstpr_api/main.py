@@ -20,6 +20,7 @@ from firstpr_api import (
     issues,
     notifications,
     ops,
+    preferences,
     profile,
     progress,
     public,
@@ -106,6 +107,7 @@ def create_app(
     v1.include_router(auth.router)
     v1.include_router(watches.router)
     v1.include_router(profile.router)
+    v1.include_router(preferences.router)
     v1.include_router(issues.router)
     v1.include_router(workspaces.router)
     v1.include_router(notifications.router)

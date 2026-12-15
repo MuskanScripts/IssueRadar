@@ -265,3 +265,21 @@ async def test_network_errors_are_retried_then_reported(
             await client.get("/repos/o/r")
     assert len(calls) == settings.github.retry.max_retries + 1
     assert fake_sleep.waits == [2.0, 4.0, 8.0, 16.0]
+
+
+async def test_graphql_with_no_json_is_retried_then_explained(settings: Settings) -> None:
+    # GitHub sometimes answers a heavy query with an empty or HTML body (a gateway
+    # page), which used to crash with a JSON error. Now it retries, then says why.
+    ok = {"data": {"rateLimit": {"cost": 1, "remaining": 4999}, "viewer": {"login": "me"}}}
+    fake = FakeGitHub()
+    fake.graphql_responses += [(200, None, {}), (200, ok, {})]  # type: ignore[list-item]
+    async with client_for(settings, fake) as client:
+        assert (await client.graphql(QUERY))["viewer"]["login"] == "me"
+
+    fake = FakeGitHub()
+    attempts = settings.github.retry.max_retries + 1
+    fake.graphql_responses += [(200, None, {})] * attempts  # type: ignore[list-item]
+    async with client_for(settings, fake) as client:
+        with pytest.raises(GraphQLTimeout, match="no JSON"):
+            await client.graphql(QUERY)
+    assert len(fake.requests) == attempts

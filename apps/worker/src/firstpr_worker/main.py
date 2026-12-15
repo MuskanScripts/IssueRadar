@@ -42,15 +42,18 @@ from firstpr_worker.jobs import (
     make_daily_picks,
     poll_workspace,
     refresh_cards,
+    refresh_trending,
     seed_catalogue,
     send_digests,
     start_workspace,
     sync_active_users,
     sync_catalogue,
+    sync_if_stale,
     sync_user,
     track_active_users,
     track_pull,
     track_user,
+    trending_if_empty,
 )
 from firstpr_worker.settings import Settings
 
@@ -112,12 +115,28 @@ async def startup(ctx: dict[str, Any]) -> None:
     await heartbeat(ctx)
     await seed_catalogue(ctx)
     await cards_if_empty(ctx)
+    await trending_if_empty(ctx)
+    await sync_if_stale(ctx)
 
 
 async def shutdown(ctx: dict[str, Any]) -> None:
     engine = ctx.get("engine")
     if engine is not None:
         await engine.dispose()
+
+
+def _track_schedule() -> dict[str, Any]:
+    """When to check everyone's pull requests: every 2 hours unless set otherwise.
+
+    FIRSTPR_TRACK_EVERY_MINUTES makes it more often, for example where GitHub's
+    webhooks cannot reach the server (a laptop on localhost) and polling is all
+    there is. Values under an hour must divide 60; longer ones are whole hours.
+    """
+    every = int(os.environ.get("FIRSTPR_TRACK_EVERY_MINUTES", "120"))
+    if every < 60:
+        step = every if every > 0 and 60 % every == 0 else 30
+        return {"minute": set(range(40 % step, 60, step))}
+    return {"hour": set(range(0, 24, max(1, every // 60))), "minute": 40}
 
 
 # keep_result=0 frees a job's id as soon as it finishes, so the API and webhooks
@@ -144,6 +163,7 @@ class WorkerSettings:
         func(flush_activity, keep_result=0),
         func(check_opt_outs, keep_result=0, timeout=30 * 60),
         func(forget_user, keep_result=0),
+        func(refresh_trending, keep_result=0, max_tries=1, timeout=50 * 60),
     ]
     # Scheduled runs do not take the timeout given to func() above; without their
     # own they are stopped after arq's default of 5 minutes.
@@ -162,17 +182,12 @@ class WorkerSettings:
             unique=True,
             keep_result=0,
         ),
-        cron(
-            track_active_users,
-            hour=set(range(0, 24, 2)),
-            minute=40,
-            second=0,
-            unique=True,
-            keep_result=0,
-        ),
+        cron(track_active_users, **_track_schedule(), second=0, unique=True, keep_result=0),
         cron(send_digests, minute=25, second=0, timeout=10 * 60, unique=True, keep_result=0),
         cron(flush_activity, minute=set(range(1, 60, 10)), second=30, unique=True, keep_result=0),
         # Hourly, but each repo is read at most once a day.
+        # Hourly; searches GitHub only once a day.
+        cron(refresh_trending, minute=35, second=0, timeout=50 * 60, unique=True, keep_result=0),
         cron(check_opt_outs, minute=50, second=0, timeout=30 * 60, unique=True, keep_result=0),
     ]
     on_startup = startup

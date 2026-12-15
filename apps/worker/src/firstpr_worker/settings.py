@@ -6,6 +6,7 @@ from pydantic import SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy import make_url
 
+from firstpr_platform import promote
 from firstpr_platform.db import database_url
 
 
@@ -53,6 +54,12 @@ class Settings(BaseSettings):
     # leaves the rest to the next run. Below the job's own 30-minute limit, so the
     # repos it did finish are always saved.
     sync_time_budget_seconds: int = 20 * 60
+
+    # Trending repos with beginner issues that join the shared catalogue: at most this
+    # many a day, and this many in total, so the catalogue sync keeps up. The defaults
+    # are the catalogue's one rule (firstpr_platform.promote).
+    trending_catalogue_per_day: int = promote.TRENDING_PER_DAY
+    trending_catalogue_cap: int = promote.TRENDING_CAP
 
     # Personal syncs only run for people who used the site in this many days.
     active_days: int = 14

@@ -217,7 +217,24 @@ class GitHubClient:
         payload = {"query": query, "variables": dict(variables or {})}
         for attempt in range(self.settings.retry.max_retries + 1):
             response = await self._send("POST", self.settings.graphql_url, json_body=payload)
-            body = response.json()
+            try:
+                body = response.json()
+            except ValueError:
+                # An empty or HTML body (a gateway page when a heavy query overran on
+                # GitHub's side). Try again; if it keeps happening, say so plainly.
+                if attempt == self.settings.retry.max_retries:
+                    raise GraphQLTimeout(
+                        f"GitHub answered the GraphQL query with HTTP {response.status_code} "
+                        "and no JSON; the query may be too heavy. Try fewer items per query."
+                    ) from None
+                await self._sleep(
+                    min(
+                        self.settings.retry.server_error_wait_seconds
+                        * self.settings.retry.backoff_factor**attempt,
+                        self.settings.retry.max_wait_seconds,
+                    )
+                )
+                continue
             errors = body.get("errors") or []
             data = body.get("data")
             if isinstance(data, dict):

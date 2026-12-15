@@ -9,8 +9,10 @@ import { AuthGate, ReconnectBanner } from "./auth-gate";
 const LINKS: { href: string; label: string; soon?: boolean }[] = [
   { href: "/home", label: "Home" },
   { href: "/explore", label: "Explore" },
+  { href: "/trending", label: "Trending" },
   { href: "/workspaces", label: "My work" },
   { href: "/pulls", label: "My PRs" },
+  { href: "/repos", label: "My repos" },
   { href: "/progress", label: "Progress" },
 ];
 // Planned pages, kept in the menu so they are easy to switch on later.

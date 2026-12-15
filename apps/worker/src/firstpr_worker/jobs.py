@@ -19,7 +19,16 @@ import httpx
 import yaml
 from sqlalchemy import delete, func, select
 
-from firstpr_platform import accounts, notify, picks, plan, progress, workspaces
+from firstpr_platform import (
+    accounts,
+    notify,
+    picks,
+    plan,
+    progress,
+    promote,
+    trending,
+    workspaces,
+)
 from firstpr_platform.analytics import Analytics
 from firstpr_platform.analytics import user_id as analytics_user
 from firstpr_platform.db import (
@@ -31,6 +40,7 @@ from firstpr_platform.db import (
     RepoSync,
     Session,
     TrackedPull,
+    TrendingRepo,
     User,
     Watch,
     WebhookEvent,
@@ -47,6 +57,9 @@ from firstpr_worker.catalogue import (
     engine_user_id,
     pack_repos,
 )
+from issueradar.github import GitHubClient
+from issueradar.github.errors import GitHubError as EngineGitHubError
+from issueradar.github.errors import QuotaExhausted
 from issueradar.sync.normalize import parse_time
 
 # Must match BUDGET_PREFIX in apps/api.
@@ -77,6 +90,34 @@ async def seed_catalogue(ctx: dict[str, Any]) -> int:
         db.add_all(CatalogueRepo(full_name=name, source="pack") for name in names)
         await db.commit()
     return len(names)
+
+
+# A catalogue last synced longer ago than this is caught up when the worker starts.
+STALE_AFTER = timedelta(minutes=30)
+
+
+async def sync_if_stale(ctx: dict[str, Any]) -> bool:
+    """Queue a catalogue sync now if a repo was never synced or the last sync is old.
+
+    The half-hourly run only happens while the worker is up at :00 or :30, so a
+    worker that is started and stopped often (a laptop) could otherwise never sync.
+    """
+    if ctx.get("app_tokens") is None:
+        return False
+    async with ctx["db"]() as db:
+        names = {n.lower() for n in await db.scalars(select(CatalogueRepo.full_name))}
+        if not names:
+            return False
+        synced = {
+            row.full_name.lower(): row.synced_at
+            for row in await db.scalars(select(RepoSync).where(RepoSync.token_kind == plan.APP))
+        }
+    never = names - set(synced)
+    oldest = min((synced[n] for n in names & set(synced)), default=None)
+    if not never and oldest is not None and utcnow() - oldest < STALE_AFTER:
+        return False
+    await ctx["redis"].enqueue_job("sync_catalogue", _job_id="sync-catalogue", _defer_by=5)
+    return True
 
 
 async def _record(ctx: dict[str, Any], result: SyncResult, repos: set[str], kind: str) -> None:
@@ -194,6 +235,8 @@ async def make_daily_picks(ctx: dict[str, Any]) -> int:
     return made
 
 
+# The API caches public pages under this prefix (firstpr_api.public.CACHE_PREFIX).
+PUBLIC_CACHE_PREFIX = "firstpr:public:"
 SYNC_LOCK_PREFIX = "firstpr:sync-lock:"
 # Longer than a sync job may run, so a worker that died cannot hold the lock for long.
 SYNC_LOCK_SECONDS = 35 * 60
@@ -204,8 +247,8 @@ def _time_budget(ctx: dict[str, Any]) -> float | None:
     return float(settings.sync_time_budget_seconds) if settings is not None else None
 
 
-async def _lock(ctx: dict[str, Any], key: str) -> bool:
-    return bool(await ctx["redis"].set(SYNC_LOCK_PREFIX + key, "1", nx=True, ex=SYNC_LOCK_SECONDS))
+async def _lock(ctx: dict[str, Any], key: str, seconds: int = SYNC_LOCK_SECONDS) -> bool:
+    return bool(await ctx["redis"].set(SYNC_LOCK_PREFIX + key, "1", nx=True, ex=seconds))
 
 
 async def _unlock(ctx: dict[str, Any], key: str) -> None:
@@ -233,7 +276,14 @@ async def sync_catalogue(ctx: dict[str, Any]) -> str:
         await _budget(ctx, "app", result.budget)
     finally:
         await _unlock(ctx, "app")
-    return f"{result.status}: {len(result.outcomes)} of {len(sync_plan.app)} repos"
+    # With fresh health numbers, drop community and trending repos past their trial
+    # that still fail the catalogue's bar.
+    async with ctx["db"]() as db:
+        retired = await promote.retire_weak(db, utcnow())
+    if retired:
+        await _clear_public_cache(ctx)
+    note = f", {len(retired)} retired" if retired else ""
+    return f"{result.status}: {len(result.outcomes)} of {len(sync_plan.app)} repos{note}"
 
 
 async def sync_user(ctx: dict[str, Any], user_id: int) -> str:
@@ -265,7 +315,27 @@ async def sync_user(ctx: dict[str, Any], user_id: int) -> str:
         await _budget(ctx, f"user:{user_id}", result.budget)
     finally:
         await _unlock(ctx, f"user:{user_id}")
-    return f"{result.status}: {len(result.outcomes)} of {len(repos)} repos"
+    promoted = await _promote_good_repos(ctx, result)
+    note = f", {len(promoted)} added to Trending" if promoted else ""
+    return f"{result.status}: {len(result.outcomes)} of {len(repos)} repos{note}"
+
+
+async def _promote_good_repos(ctx: dict[str, Any], result: SyncResult) -> list[str]:
+    """Move people's own repos that clear the bar into the shared catalogue."""
+    synced = [o.full_name for o in result.outcomes if o.status == "synced"]
+    if not synced:
+        return []
+    async with ctx["db"]() as db:
+        added = await promote.promote(db, synced)
+    if added:
+        await _clear_public_cache(ctx)
+    return added
+
+
+async def _clear_public_cache(ctx: dict[str, Any]) -> None:
+    """Public pages are cached for a few minutes; let catalogue changes show sooner."""
+    for key in ("stats", "trending:repos", "trending:fresh", "trending:beginner"):
+        await ctx["redis"].delete(PUBLIC_CACHE_PREFIX + key)
 
 
 async def sync_active_users(ctx: dict[str, Any]) -> int:
@@ -859,3 +929,151 @@ async def forget_user(ctx: dict[str, Any], user_id: int) -> str:
     """After someone deleted their account: drop their list from the engine's database too."""
     ctx["catalogue"].clear_watchlist(engine_user_id(user_id))
     return "forgotten"
+
+
+# ------------------------------------------------------------- trending
+
+TRENDING_FOUND_KEY = "firstpr:trending:searched"
+# Must match TRENDING_CHANGE_KEY in apps/api (firstpr_api.public): what the last
+# hourly run changed in each window's ranking.
+TRENDING_CHANGE_KEY = "firstpr:trending:change:"
+TRENDING_CHANGE_TTL = 3 * 3600
+# A full refresh can take a while on a busy laptop (measured ~30 min next to a
+# catalogue sync). The job's own limit is 50 min (main.py); the lock outlives it so
+# a slow run is never doubled.
+TRENDING_LOCK_SECONDS = 55 * 60
+# Search runs once a day; the hourly refresh only reads the repos already found.
+TRENDING_SEARCH_EVERY = 20 * 3600
+
+
+def _trending_client(ctx: dict[str, Any], token: str) -> GitHubClient:
+    make = ctx.get("trending_client")
+    if make is not None:
+        return make(token)  # type: ignore[no-any-return]
+    catalogue = ctx["catalogue"]
+    return GitHubClient(catalogue.settings.github, token, transport=catalogue.transport)
+
+
+async def refresh_trending(ctx: dict[str, Any]) -> str:
+    """Hourly: find candidates (once a day), refresh their stars, rebuild the global ranking.
+
+    Reads only, with the app's own token: about 36 searches a day and one
+    GraphQL query per trending.NODES_PER_QUERY repos an hour.
+    """
+    tokens = ctx.get("app_tokens")
+    if tokens is None:
+        return "skipped: the GitHub App is not set up"
+    if not await _lock(ctx, "trending", TRENDING_LOCK_SECONDS):
+        return "skipped: already running"
+    phases: dict[str, float] = {}
+    clock = time.monotonic()
+
+    def phase(name: str) -> None:
+        nonlocal clock
+        phases[name] = time.monotonic() - clock
+        clock = time.monotonic()
+
+    try:
+        now = utcnow()
+        token = await tokens.token()
+        found = new = refreshed = 0
+        async with _trending_client(ctx, token) as gh:
+            if not await ctx["redis"].get(TRENDING_FOUND_KEY):
+                items: list[dict[str, Any]] = []
+                for search in trending.searches(now.date()):
+                    for page in range(1, search.pages + 1):
+                        try:
+                            resp = await gh.get(
+                                "/search/repositories",
+                                params={
+                                    "q": search.query,
+                                    "sort": "stars",
+                                    "order": "desc",
+                                    "per_page": 100,
+                                    "page": page,
+                                },
+                                conditional=False,
+                            )
+                        except EngineGitHubError:
+                            break  # one failed search must not stop the others
+                        batch = (resp.data or {}).get("items") or []
+                        items += [trending.from_search(i) for i in batch]
+                        if len(batch) < 100:
+                            break
+                async with ctx["db"]() as db:
+                    new = await trending.upsert_found(db, items, now)
+                    await db.commit()
+                found = len({i["github_id"] for i in items})
+                await ctx["redis"].set(TRENDING_FOUND_KEY, "1", ex=TRENDING_SEARCH_EVERY)
+            phase("search")
+            async with ctx["db"]() as db:
+                ids = await trending.to_refresh(db, now)
+            nodes: list[dict[str, Any]] = []
+            since = (now - timedelta(days=trending.ACTIVITY_DAYS)).isoformat()
+            skipped = 0
+            for start in range(0, len(ids), trending.NODES_PER_QUERY):
+                chunk = ids[start : start + trending.NODES_PER_QUERY]
+                got, missed = await _refresh_chunk(gh, chunk, since)
+                nodes += got
+                skipped += missed
+            phase("graphql")
+        async with ctx["db"]() as db:
+            refreshed = await trending.apply_refresh(db, nodes, now)
+            await trending.prune(db, now)
+            phase("store")
+            changes: dict[str, trending.RankChange] = {}
+            ranks = await trending.compute_ranks(db, now, changes)
+            phase("rank")
+            settings = ctx["settings"]
+            added = await trending.feed_catalogue(
+                db, now, settings.trending_catalogue_per_day, settings.trending_catalogue_cap
+            )
+            await db.commit()
+        # What this run changed in each window's ranking, for "nothing changed" on /trending.
+        for window, change in changes.items():
+            await ctx["redis"].set(
+                TRENDING_CHANGE_KEY + window,
+                json.dumps({**asdict(change), "computed_at": now.isoformat()}),
+                ex=TRENDING_CHANGE_TTL,
+            )
+    finally:
+        await _unlock(ctx, "trending")
+    note = f", skipped {skipped} GitHub would not answer for" if skipped else ""
+    took = ", ".join(f"{name} {seconds:.0f}s" for name, seconds in phases.items())
+    return (
+        f"searched {found} ({new} new), refreshed {refreshed}{note}, "
+        f"ranked {ranks.get('week', 0)} for the week, added {len(added)} to the catalogue"
+        f" ({took})"
+    )
+
+
+async def _refresh_chunk(
+    gh: GitHubClient, ids: list[str], since: str
+) -> tuple[list[dict[str, Any]], int]:
+    """One GraphQL refresh. When GitHub gives up on it, try each half, then skip.
+
+    Returns the nodes read and how many repos were skipped. One heavy or failing
+    batch never stops the rest of the hourly refresh; skipped repos are read
+    again next hour.
+    """
+    try:
+        data = await gh.graphql(trending.REFRESH_QUERY, {"ids": ids, "since": since})
+    except QuotaExhausted:
+        raise  # out of budget: smaller queries would fail the same way
+    except EngineGitHubError:
+        if len(ids) == 1:
+            return [], 1
+        half = len(ids) // 2
+        left, missed_left = await _refresh_chunk(gh, ids[:half], since)
+        right, missed_right = await _refresh_chunk(gh, ids[half:], since)
+        return left + right, missed_left + missed_right
+    return [n for n in (data or {}).get("nodes") or [] if n], 0
+
+
+async def trending_if_empty(ctx: dict[str, Any]) -> bool:
+    """Queue a first Trending run when nothing has been found yet, e.g. right after deploy."""
+    async with ctx["db"]() as db:
+        if await db.scalar(select(func.count()).select_from(TrendingRepo)):
+            return False
+    await ctx["redis"].enqueue_job("refresh_trending", _job_id="refresh-trending")
+    return True

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
-import httpx
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session as OrmSession
@@ -25,9 +24,14 @@ def onboard(client: TestClient, profile: dict[str, object] | None = None) -> Non
     assert resp.status_code == 200, resp.text
 
 
-def as_someone_else(client: TestClient, github: FakeGitHub) -> httpx.Cookies:
+Saved = list[tuple[str, str, str, str]]
+
+
+def as_someone_else(client: TestClient, github: FakeGitHub) -> Saved:
     """Sign a second person in on the same test client. Returns the first one's cookies."""
-    first = httpx.Cookies(client.cookies)
+    # Plain values, not a cookie object: newer Starlette test clients use httpx2,
+    # whose cookie store does not mix with httpx's.
+    first = [(c.name, c.value or "", c.domain, c.path) for c in client.cookies.jar]
     client.cookies.clear()
     github.user = {"id": 777, "login": "friend", "name": "Friend", "email": None}
     sign_in(client)
@@ -35,9 +39,10 @@ def as_someone_else(client: TestClient, github: FakeGitHub) -> httpx.Cookies:
     return first
 
 
-def switch_to(client: TestClient, cookies: httpx.Cookies) -> None:
+def switch_to(client: TestClient, cookies: Saved) -> None:
     client.cookies.clear()
-    client.cookies.update(cookies)
+    for name, value, domain, path in cookies:
+        client.cookies.set(name, value, domain=domain, path=path)
 
 
 def test_options_list_levels_skills_and_packs(client: TestClient) -> None:
@@ -263,3 +268,96 @@ def test_events_and_interest_are_recorded(client: TestClient, sync_db: OrmSessio
     assert len(sync_db.scalars(select(FeatureInterest)).all()) == 1
     bad = client.post("/api/v1/me/interest", json={"feature": "time-travel"}, headers=csrf(client))
     assert bad.status_code == 422
+
+
+PREFS = {
+    "trending": {"stars": 10, "forks": 0, "commits": 80, "good_issues": 10},
+    "ranking": {
+        "tier_fit": 35,
+        "repo_health": 25,
+        "stack_fit": 20,
+        "freshness": 10,
+        "low_competition": 10,
+    },
+    "kinds": [],
+    "min_health": 0,
+    "sizes": [],
+    "skip_discussion_first": False,
+}
+
+
+def test_preferences_start_at_the_defaults_and_are_saved(client: TestClient) -> None:
+    assert client.get("/api/v1/me/preferences").status_code == 401
+    sign_in(client)
+    first = client.get("/api/v1/me/preferences").json()
+    assert first["trending"] == {"stars": 40, "forks": 15, "commits": 25, "good_issues": 20}
+    assert first["trending"] == first["defaults"]["trending"]
+    assert first["ranking"] == first["defaults"]["ranking"]
+    assert first["options"]["kinds"] == ["docs", "tests", "bug", "feature", "refactor", "ci"]
+    assert client.put("/api/v1/me/preferences", json=PREFS).status_code == 403
+    saved = client.put("/api/v1/me/preferences", json=PREFS, headers=csrf(client))
+    assert saved.status_code == 200, saved.text
+    assert client.get("/api/v1/me/preferences").json()["trending"]["commits"] == 80
+
+
+def test_preferences_refuse_what_cannot_rank(client: TestClient) -> None:
+    sign_in(client)
+    zero = {**PREFS, "trending": {"stars": 0, "forks": 0, "commits": 0, "good_issues": 0}}
+    for bad in [
+        zero,
+        {**PREFS, "kinds": ["poems"]},
+        {**PREFS, "min_health": 101},
+        {**PREFS, "trending": {**PREFS["trending"], "stars": 101}},  # type: ignore[dict-item]
+    ]:
+        assert (
+            client.put("/api/v1/me/preferences", json=bad, headers=csrf(client)).status_code == 422
+        )
+
+
+def test_issue_preferences_filter_and_reorder_explore(
+    client: TestClient, sync_db: OrmSession
+) -> None:
+    now = datetime.now(UTC)
+    add_card(sync_db, "a/docs", 1, issue_type="docs", health=90, stars=500)
+    add_card(sync_db, "b/big", 2, issue_type="bug", health=90, stars=50_000)
+    add_card(sync_db, "c/talk", 3, issue_type="docs", health=90, stars=500, discussion_first=True)
+    add_card(sync_db, "d/slow", 4, issue_type="docs", health=40, stars=500)
+    # Old and busy, but in a very healthy repo.
+    add_card(
+        sync_db,
+        "e/old",
+        5,
+        issue_type="tests",
+        health=100,
+        stars=500,
+        comments=9,
+        updated_at=now - timedelta(days=200),
+    )
+    sign_in(client)
+    onboard(client)
+
+    def numbers() -> list[int]:
+        return [i["number"] for i in client.get("/api/v1/issues").json()["items"]]
+
+    assert sorted(numbers()) == [1, 2, 3, 4, 5]
+    picky = {
+        **PREFS,
+        "kinds": ["docs", "tests"],
+        "min_health": 60,
+        "sizes": ["small"],
+        "skip_discussion_first": True,
+    }
+    client.put("/api/v1/me/preferences", json=picky, headers=csrf(client))
+    assert numbers() == [1, 5]
+    health_only = {
+        **picky,
+        "ranking": {
+            "tier_fit": 0,
+            "repo_health": 100,
+            "stack_fit": 0,
+            "freshness": 0,
+            "low_competition": 0,
+        },
+    }
+    client.put("/api/v1/me/preferences", json=health_only, headers=csrf(client))
+    assert numbers() == [5, 1]

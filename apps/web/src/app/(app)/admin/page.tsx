@@ -182,7 +182,13 @@ export default function AdminPage() {
                   {r.in_catalogue ? (
                     <button
                       type="button"
-                      onClick={() => remove.mutate(r.full_name)}
+                      onClick={() => {
+                        const sure = window.confirm(
+                          `Remove ${r.full_name} from the catalogue? Its issues leave Trending, ` +
+                            "Explore and everyone's picks.",
+                        );
+                        if (sure) remove.mutate(r.full_name);
+                      }}
                       className="text-xs text-ink-2 underline hover:text-warn"
                     >
                       Remove

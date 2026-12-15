@@ -8,6 +8,25 @@ export interface Meta {
   tagline: string;
   demo: boolean;
   token_configured: boolean;
+  /** True when the Refresh button can sync from GitHub (a token, and not demo data). */
+  can_refresh?: boolean;
+}
+
+/** The Refresh button: whether a sync is running and what the last one changed. */
+export interface RefreshState {
+  available: boolean;
+  state: "idle" | "running" | "done" | "failed";
+  started_at: string | null;
+  finished_at: string | null;
+  counts: {
+    repos_synced: number;
+    repos_failed: number;
+    new_issues: number;
+    updated_issues: number;
+    closed_issues: number;
+    open_issues: number;
+  };
+  message: string | null;
 }
 
 export interface Issue {

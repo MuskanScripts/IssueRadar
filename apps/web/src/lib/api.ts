@@ -40,6 +40,37 @@ export type Profile = {
   public?: boolean;
 };
 
+export type RankingWeights = {
+  tier_fit: number;
+  repo_health: number;
+  stack_fit: number;
+  freshness: number;
+  low_competition: number;
+};
+
+export type IssueKind = "docs" | "tests" | "bug" | "feature" | "refactor" | "ci";
+export type RepoSize = "small" | "medium" | "large";
+
+/** A user's own weights and filters (GET/PUT /api/v1/me/preferences). Empty lists mean "any". */
+export type PreferencesIn = {
+  trending: { stars: number; forks: number; commits: number; good_issues: number };
+  ranking: RankingWeights;
+  kinds: IssueKind[];
+  min_health: number;
+  sizes: RepoSize[];
+  skip_discussion_first: boolean;
+};
+
+export type Preferences = PreferencesIn & {
+  defaults: { trending: PreferencesIn["trending"]; ranking: RankingWeights };
+  options: {
+    trending: { key: string; label: string }[];
+    ranking: { key: string; label: string }[];
+    kinds: IssueKind[];
+    sizes: { key: RepoSize; label: string }[];
+  };
+};
+
 export type Issue = {
   repo: string;
   number: number;
@@ -343,4 +374,22 @@ export type Progress = {
   badges: { key: string; name: string; description: string; earned_at: string | null }[];
   recent_xp: { amount: number; note: string; created_at: string }[];
   stats: { xp: number; merged: number; open_prs: number; repos: number; started: number };
+};
+
+/** A repo the user watches, with what FirstPR found when it synced it. */
+export type WatchedRepo = {
+  full_name: string;
+  added_at: string;
+  synced_with: "app" | "you";
+  last_sync: { status: string; synced_at: string; open_issues: number } | null;
+  analysis: {
+    analysed: boolean;
+    health: number | null;
+    health_reasons: string[];
+    free_issues: number;
+    on_trending: boolean;
+    good_enough: boolean;
+    blockers: string[];
+    verdict: string;
+  };
 };

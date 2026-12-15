@@ -120,6 +120,27 @@ async def test_personal_sync_uses_only_that_users_token_and_repos(
     assert await ctx["redis"].get(f"firstpr:budget:user:{alice.id}") is not None
 
 
+async def test_personal_sync_adds_good_repos_to_the_catalogue(
+    ctx: dict[str, Any], sync_db: OrmSession, box: TokenBox
+) -> None:
+    alice = add_user(sync_db, box, "alice")
+    watch(sync_db, alice, "great/repo", "weak/repo")
+    ctx["catalogue"].issues = {
+        "great/repo": [make_card("great/repo", n, health=85) for n in range(1, 5)],
+        "weak/repo": [make_card("weak/repo", n, health=40) for n in range(1, 5)],
+    }
+    await ctx["redis"].set("firstpr:public:trending:repos", "cached")
+
+    result = await jobs.sync_user(ctx, alice.id)
+    assert result == "completed: 2 of 2 repos, 1 added to Trending"
+    rows = {r.full_name: r.source for r in sync_db.scalars(select(CatalogueRepo))}
+    assert rows == {"great/repo": "community"}
+    assert await ctx["redis"].get("firstpr:public:trending:repos") is None
+    # From now on the app's token syncs it, for everyone.
+    assert await jobs.sync_catalogue(ctx) == "completed: 1 of 1 repos"
+    assert ctx["catalogue"].calls[-1][1] == {"great/repo"}
+
+
 async def test_personal_sync_skips_reconnect_and_empty_lists(
     ctx: dict[str, Any], sync_db: OrmSession, box: TokenBox
 ) -> None:
@@ -229,3 +250,54 @@ async def test_daily_picks_for_active_people_who_finished_onboarding(
     assert await jobs.make_daily_picks(ctx) == 1  # the same pick, not a second one
     holds = sync_db.scalars(select(Reservation)).all()
     assert [h.user_id for h in holds] == [ready.id]
+
+
+async def test_a_stale_or_never_synced_catalogue_is_caught_up_at_startup(
+    ctx: dict[str, Any], sync_db: OrmSession
+) -> None:
+    sync_db.add(CatalogueRepo(full_name="pallets/flask", source="pack"))
+    sync_db.commit()
+    assert await jobs.sync_if_stale(ctx) is True  # never synced
+    assert ctx["redis"].queued[-1][0] == "sync_catalogue"
+
+    ctx["redis"].queued.clear()
+    await jobs.sync_catalogue(ctx)
+    assert await jobs.sync_if_stale(ctx) is False  # just synced
+    assert ctx["redis"].queued == []
+
+    row = sync_db.scalar(select(RepoSync))
+    assert row is not None
+    row.synced_at = row.synced_at - timedelta(hours=2)
+    sync_db.commit()
+    assert await jobs.sync_if_stale(ctx) is True  # old
+
+    ctx["app_tokens"] = None
+    assert await jobs.sync_if_stale(ctx) is False  # no GitHub App: nothing to do
+
+
+def test_pull_request_checks_can_run_more_often(monkeypatch: Any) -> None:
+    from firstpr_worker import main
+
+    monkeypatch.delenv("FIRSTPR_TRACK_EVERY_MINUTES", raising=False)
+    assert main._track_schedule() == {"hour": set(range(0, 24, 2)), "minute": 40}
+    monkeypatch.setenv("FIRSTPR_TRACK_EVERY_MINUTES", "30")
+    assert main._track_schedule() == {"minute": {10, 40}}
+    monkeypatch.setenv("FIRSTPR_TRACK_EVERY_MINUTES", "7")  # does not divide 60
+    assert main._track_schedule() == {"minute": {10, 40}}
+
+
+async def test_the_catalogue_sync_retires_weak_repos_past_their_trial(
+    ctx: dict[str, Any], sync_db: OrmSession
+) -> None:
+    old = utcnow() - timedelta(days=8)
+    sync_db.add(CatalogueRepo(full_name="weak/trend", source="trending", added_at=old))
+    sync_db.add(CatalogueRepo(full_name="pallets/flask", source="pack", added_at=old))
+    sync_db.commit()
+    ctx["catalogue"].issues = {
+        "weak/trend": [make_card("weak/trend", n, health=30) for n in range(1, 5)],
+        "pallets/flask": [make_card("pallets/flask", n, health=30) for n in range(1, 5)],
+    }
+    result = await jobs.sync_catalogue(ctx)
+    assert result == "completed: 2 of 2 repos, 1 retired"
+    # The pack repo stays even though it is weak: only trial repos are retired.
+    assert {r.full_name for r in sync_db.scalars(select(CatalogueRepo))} == {"pallets/flask"}

@@ -167,9 +167,13 @@ There is no VS Code extension yet (it is a coming-soon placeholder).
 
 A day is **green** at 15 active minutes or a pushed commit. The **streak** is green days in a row; today counts once it is green. One missed day a week (Monday to Sunday) is bridged by a free **freeze** when the days on both sides are green; frozen days are marked on the calendar.
 
+## Global Trending
+
+The Trending page ranks public GitHub repos by how fast they are gaining stars today, this week and this month, overall or per language. Everyone sees the same ranking. The worker's `refresh_trending` job runs every hour: once a day it finds candidates with GitHub search (about 36 requests), and every hour it reads their stars, forks, good first issues and recent commits with one GraphQL query per 100 repos, saves snapshots and rebuilds the ranking. The score is 50% stars gained, 20% forks gained, 20% commits in the last week and 10% good first issues plus help wanted, each normalised on a log scale; the formula is in [docs/scoring.md](../docs/scoring.md#6-trending-hosted-platform). The week's top repos with beginner issues join the catalogue, a few a day, so their issues show up in Explore and the daily picks. It uses the GitHub App's token and only reads.
+
 ## Public pages and analytics
 
-`/api/v1/public/*` serves the pages people see before signing in: `stats`, `issues?stack=` (the stack picker), `trending?tab=`, `issues/<owner>/<repo>/<number>`, `profiles/<handle>` and `sitemap`. Answers are cached in Redis for 5 minutes (an hour for the sitemap) and each IP address gets 120 requests a minute. Every number comes from the database. A profile is shown only when its owner switched it to public in Profile; a private one gets the same 404 as one that does not exist.
+`/api/v1/public/*` serves the pages people see before signing in: `stats`, `issues?stack=` (the stack picker), `trending/repos?window=&language=` (the global Trending ranking), `trending?tab=` (issue lists), `issues/<owner>/<repo>/<number>`, `profiles/<handle>` and `sitemap`. Answers are cached in Redis for 5 minutes (an hour for the sitemap) and each IP address gets 120 requests a minute. Every number comes from the database. A profile is shown only when its owner switched it to public in Profile; a private one gets the same 404 as one that does not exist.
 
 The web app sets `SITE_URL` (the site's own address) for absolute links in the sitemap and in link previews (`og:image`, made per issue and per profile).
 

@@ -38,3 +38,10 @@ web/test-results/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Local screenshots
+screenshots/
+
+# Private planning documents
+FirstPR every feature in the final product.pdf
+FirstPR prompts to build the final product.pdf

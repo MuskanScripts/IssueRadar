@@ -3,6 +3,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import { getJson, sendJson, type EmailSettings } from "@/lib/api";
+import { PreferencesForm } from "./preferences-form";
 
 export default function SettingsPage() {
   const queryClient = useQueryClient();
@@ -71,6 +72,7 @@ export default function SettingsPage() {
         </label>
         {save.error ? <p className="text-sm text-warn">{save.error.message}</p> : null}
       </section>
+      <PreferencesForm />
       <section className="rounded-lg border border-line bg-surface p-5">
         <h2 className="mb-1 font-semibold">Level, skills and starter packs</h2>
         <Link href="/onboarding" className="underline">

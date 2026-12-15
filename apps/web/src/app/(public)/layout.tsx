@@ -1,6 +1,5 @@
 import Link from "next/link";
-import { SignInLink } from "@/components/track";
-import { signInUrl } from "@/lib/api";
+import { HeaderAccount } from "./header-account";
 
 export default function PublicLayout({ children }: { children: React.ReactNode }) {
   return (
@@ -12,13 +11,7 @@ export default function PublicLayout({ children }: { children: React.ReactNode }
         <Link href="/trending" className="text-ink-2 hover:text-ink">
           Trending
         </Link>
-        <SignInLink
-          href={signInUrl("/home")}
-          from="header"
-          className="ml-auto rounded-md bg-accent px-4 py-2 font-semibold text-accent-ink hover:opacity-90"
-        >
-          Sign in with GitHub
-        </SignInLink>
+        <HeaderAccount />
       </header>
       <div className="flex-1">{children}</div>
       <footer className="mt-12 flex flex-wrap gap-x-6 gap-y-2 border-t border-line py-6 text-sm text-ink-2">

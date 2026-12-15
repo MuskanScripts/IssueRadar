@@ -8,18 +8,20 @@ owner switched them to public.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Awaitable, Callable
 from datetime import date, datetime, timedelta
 from typing import Literal, TypeVar
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
 from redis.asyncio import Redis
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from firstpr_api.deps import get_db, get_redis
-from firstpr_platform import picks, progress
+from firstpr_api.deps import get_db, get_redis, optional_user
+from firstpr_platform import picks, plan, preferences, progress
+from firstpr_platform import trending as trending_engine
 from firstpr_platform.analytics import FROM_BROWSER
 from firstpr_platform.db import (
     ACTIVE,
@@ -28,6 +30,8 @@ from firstpr_platform.db import (
     Profile,
     Reservation,
     TrackedPull,
+    TrendingRank,
+    TrendingRepo,
     User,
     UserSkill,
     Workspace,
@@ -39,7 +43,11 @@ from issueradar.models import Availability, Tier, TimeBucket
 router = APIRouter(prefix="/public")
 
 CACHE_PREFIX = "firstpr:public:"
+# Written by the worker's hourly trending run (firstpr_worker.jobs.TRENDING_CHANGE_KEY).
+TRENDING_CHANGE_KEY = "firstpr:trending:change:"
 CACHE_SECONDS = 300
+# Visitors see this many rows of a Trending list; signing in shows the rest.
+PREVIEW_ROWS = 10
 PAGE_CACHE_SECONDS = 3600
 LIMIT_PREFIX = "firstpr:ratelimit:public:"
 REQUESTS_PER_MINUTE = 120
@@ -123,6 +131,9 @@ class RepoItem(BaseModel):
 
 
 class Trending(BaseModel):
+    # True for a visitor: each list is cut to PREVIEW_ROWS, and `total` says how long it is.
+    preview: bool = False
+    total: int = 0
     tab: str
     issues: list[PublicIssue]
     repos: list[RepoItem]
@@ -268,6 +279,7 @@ async def trending(
     tab: Literal["fresh", "beginner", "repos", "merged"] = "fresh",
     db: AsyncSession = Depends(get_db),  # noqa: B008
     redis: Redis = Depends(get_redis),  # noqa: B008
+    user: User | None = Depends(optional_user),  # noqa: B008
 ) -> Trending:
     async def make() -> Trending:
         out = Trending(tab=tab, issues=[], repos=[], merged=[])
@@ -279,6 +291,10 @@ async def trending(
             cards = [c for c in await _open_cards(db, None, Tier.BEGINNER) if c.tier == "beginner"]
             out.issues = [_issue(c) for c in cards[:20]]
         elif tab == "repos":
+            # Only the shared catalogue (starter packs, admin picks and community repos
+            # that cleared the bar), not repos someone watches just for themselves.
+            catalogue = {n.lower() for n in await db.scalars(select(CatalogueRepo.full_name))}
+            catalogue -= await plan.opted_out(db)
             rows = await db.execute(
                 select(
                     IssueCard.repo_full_name,
@@ -287,7 +303,10 @@ async def trending(
                     func.count(IssueCard.id),
                     func.max(IssueCard.health),
                 )
-                .where(IssueCard.availability.in_(picks.OPEN_STATES))
+                .where(
+                    IssueCard.availability.in_(picks.OPEN_STATES),
+                    func.lower(IssueCard.repo_full_name).in_(catalogue),
+                )
                 .group_by(IssueCard.repo_full_name)
                 .order_by(func.max(IssueCard.health).desc(), func.count(IssueCard.id).desc())
                 .limit(20)
@@ -300,7 +319,220 @@ async def trending(
             out.merged = await _merged(db, utcnow() - timedelta(days=7), 20)
         return out
 
-    return await cached(redis, f"trending:{tab}", Trending, make, CACHE_SECONDS)
+    full = await cached(redis, f"trending:{tab}", Trending, make, CACHE_SECONDS)
+    total = len(full.issues) + len(full.repos) + len(full.merged)
+    if user is not None:
+        return full.model_copy(update={"total": total})
+    return full.model_copy(
+        update={
+            "issues": full.issues[:PREVIEW_ROWS],
+            "repos": full.repos[:PREVIEW_ROWS],
+            "merged": full.merged[:PREVIEW_ROWS],
+            "preview": True,
+            "total": total,
+        }
+    )
+
+
+class TrendingRepoItem(BaseModel):
+    rank: int
+    repo: str
+    description: str | None
+    language: str | None
+    stars: int
+    stars_gained: int
+    forks_gained: int
+    # Trending score, 0-100, with the weights in TrendingRepos.weights.
+    score: int
+    # Open "good first issue" + "help wanted" issues, and commits in the last 7 days.
+    help_wanted: int | None
+    commits_week: int | None
+    # "growth": measured from FirstPR's own star snapshots; "new": created inside the window.
+    method: str
+    # The gain is counted from here: the window start, or later while history builds up.
+    since: datetime
+    forks: int
+    good_first_issues: int | None
+    url: str | None
+    avatar_url: str | None
+    in_catalogue: bool
+
+
+class RankChange(BaseModel):
+    """What the last hourly run changed in this window's ranking (all languages)."""
+
+    entered: int
+    left: int
+    moved: int
+    first_run: bool
+    nothing: bool
+    computed_at: datetime
+
+
+class Weights(BaseModel):
+    stars: int
+    forks: int
+    commits: int
+    good_issues: int
+
+
+class VersusDefault(BaseModel):
+    """How the list with someone's own weights differs from the default list."""
+
+    moved: int
+    entered: int
+
+
+class TrendingRepos(BaseModel):
+    window: str
+    language: str
+    weights: Weights
+    default_weights: Weights
+    # True when the weights are not the defaults.
+    custom: bool
+    # False until the hourly run has stored the score's parts; the default order is shown.
+    weights_applied: bool
+    versus_default: VersusDefault | None
+    computed_at: datetime | None
+    change: RankChange | None
+    # How many public repos FirstPR follows for this ranking, and since when.
+    tracked: int
+    tracking_since: datetime | None
+    languages: list[str]
+    repos: list[TrendingRepoItem]
+    # True for a visitor: only the top PREVIEW_ROWS, with the default weights.
+    preview: bool = False
+    # How many repos the full list has.
+    total: int = 0
+
+
+@router.get("/trending/repos", response_model=TrendingRepos, dependencies=[Depends(rate_limit)])
+async def trending_repos(
+    window: Literal["day", "week", "month"] = "week",
+    language: str = Query(default="", max_length=100),
+    stars: int | None = Query(default=None, ge=0, le=preferences.MAX_WEIGHT),
+    forks: int | None = Query(default=None, ge=0, le=preferences.MAX_WEIGHT),
+    commits: int | None = Query(default=None, ge=0, le=preferences.MAX_WEIGHT),
+    issues: int | None = Query(default=None, ge=0, le=preferences.MAX_WEIGHT),
+    db: AsyncSession = Depends(get_db),  # noqa: B008
+    redis: Redis = Depends(get_redis),  # noqa: B008
+    user: User | None = Depends(optional_user),  # noqa: B008
+) -> TrendingRepos:
+    """The one global ranking of public repos gaining stars fastest.
+
+    Signed in, the whole list, re-ordered by the user's own weights when they give
+    some (weights not given keep their default). A visitor sees the top
+    PREVIEW_ROWS with the default weights.
+    """
+    given = {"stars": stars, "forks": forks, "commits": commits, "good_issues": issues}
+    if user is None:
+        given = {}
+    weights = preferences.trending_weights({k: v for k, v in given.items() if v is not None})
+    custom = weights != preferences.TRENDING_DEFAULTS
+    shown = trending_engine.TOP_ALL if language == "" else trending_engine.TOP_PER_LANGUAGE
+
+    async def make() -> TrendingRepos:
+        rows = (
+            await db.execute(
+                select(TrendingRank, TrendingRepo)
+                .join(TrendingRepo, TrendingRepo.github_id == TrendingRank.github_id)
+                .where(TrendingRank.window == window, TrendingRank.language == language)
+                .order_by(TrendingRank.rank)
+            )
+        ).all()
+        repo_of = {rank.github_id: repo for rank, repo in rows}
+        default_order = [(rank, rank.score) for rank, _ in rows]
+        # Rows from before the parts were stored have none; they keep the default order.
+        applied = not rows or any(
+            rank.stars_part or rank.forks_part or rank.commits_part or rank.good_issues_part
+            for rank, _ in rows
+        )
+        ordered = (
+            trending_engine.rescore([rank for rank, _ in rows], weights)
+            if custom and applied
+            else default_order
+        )[:shown]
+        versus = None
+        if custom and applied:
+            before = {rank.github_id: i for i, (rank, _) in enumerate(default_order[:shown])}
+            after = [rank.github_id for rank, _ in ordered]
+            versus = VersusDefault(
+                moved=sum(1 for i, gid in enumerate(after) if gid in before and before[gid] != i),
+                entered=sum(1 for gid in after if gid not in before),
+            )
+        catalogue = {n.lower() for n in await db.scalars(select(CatalogueRepo.full_name))}
+        items = [
+            TrendingRepoItem(
+                rank=position,
+                repo=repo.full_name,
+                description=repo.description,
+                language=repo.language,
+                stars=repo.stars,
+                stars_gained=rank.stars_gained,
+                forks_gained=rank.forks_gained,
+                score=round(value * 100),
+                help_wanted=repo.help_wanted,
+                commits_week=repo.commits_week,
+                method=rank.method,
+                since=rank.since,
+                forks=repo.forks,
+                good_first_issues=repo.good_first_issues,
+                url=repo.html_url,
+                avatar_url=repo.avatar_url,
+                in_catalogue=repo.full_name.lower() in catalogue,
+            )
+            for position, (rank, value) in enumerate(ordered, start=1)
+            for repo in [repo_of[rank.github_id]]
+        ]
+        languages = sorted(
+            set(
+                await db.scalars(
+                    select(TrendingRank.language).where(
+                        TrendingRank.window == window, TrendingRank.language != ""
+                    )
+                )
+            ),
+            key=lambda name: (name not in trending_engine.LANGUAGES, name.lower()),
+        )
+        computed = await db.scalar(
+            select(func.max(TrendingRank.computed_at)).where(TrendingRank.window == window)
+        )
+        tracked = await db.scalar(select(func.count()).select_from(TrendingRepo)) or 0
+        since = await db.scalar(select(func.min(TrendingRepo.first_seen_at)))
+        change = None
+        raw = await redis.get(TRENDING_CHANGE_KEY + window)
+        if raw:
+            stored = json.loads(raw)
+            first, moves = stored["first_run"], stored["entered"] + stored["left"] + stored["moved"]
+            change = RankChange(**stored, nothing=not first and moves == 0)
+        return TrendingRepos(
+            window=window,
+            language=language,
+            weights=Weights(**weights),
+            default_weights=Weights(**preferences.TRENDING_DEFAULTS),
+            custom=custom,
+            weights_applied=applied,
+            versus_default=versus,
+            computed_at=computed,
+            change=change,
+            tracked=tracked,
+            tracking_since=since,
+            languages=languages,
+            repos=items,
+        )
+
+    full = await cached(
+        redis,
+        f"trending-repos:{window}:{language.lower()}:" + ",".join(map(str, weights.values())),
+        TrendingRepos,
+        make,
+        CACHE_SECONDS,
+    )
+    if user is not None:
+        return full.model_copy(update={"total": len(full.repos)})
+    return full.model_copy(
+        update={"repos": full.repos[:PREVIEW_ROWS], "preview": True, "total": len(full.repos)}
+    )
 
 
 @router.get(

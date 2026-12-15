@@ -26,9 +26,11 @@ def test_meta_and_openapi(db: Database, settings: Settings) -> None:
     assert meta["demo"] is True and meta["name"]
     paths = c.get("/api/openapi.json").json()["paths"]
     assert "/api/issues" in paths and "/api/prs" in paths
-    # Nothing in the API can write to GitHub: the only non-GET routes touch local state.
+    # Nothing in the API can write to GitHub: the only non-GET routes touch local state,
+    # and Refresh runs the same read-only sync as `firstpr sync`.
     writes = {p for p, ops in paths.items() for m in ops if m != "get"}
     assert writes == {
+        "/api/refresh",
         "/api/issues/{owner}/{name}/{number}/dismiss",
         "/api/issues/{owner}/{name}/{number}/snooze",
         "/api/issues/{owner}/{name}/{number}/feedback",

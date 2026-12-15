@@ -5,6 +5,7 @@ import { FilterBar } from "@/components/FilterBar";
 import { IssueDetail } from "@/components/IssueDetail";
 import { IssueList } from "@/components/IssueList";
 import { Radar } from "@/components/Radar";
+import { RefreshButton } from "@/components/RefreshButton";
 import { EmptyState, ErrorState, Loading } from "@/components/ui/states";
 import { useHotkeys } from "@/hooks/useHotkeys";
 import { usePref } from "@/hooks/usePrefs";
@@ -47,10 +48,13 @@ export function RadarPage() {
             Inner ring Beginner, outer ring Pro. Bigger dots are healthier repos. Amber means free.
           </p>
         </div>
-        <label className="flex items-center gap-2 text-sm">
-          <input type="checkbox" checked={showAll} onChange={(e) => setShowAll(e.target.checked)} />
-          <span>Also show issues that aren't free</span>
-        </label>
+        <div className="flex flex-wrap items-end gap-4">
+          <label className="flex items-center gap-2 text-sm">
+            <input type="checkbox" checked={showAll} onChange={(e) => setShowAll(e.target.checked)} />
+            <span>Also show issues that aren't free</span>
+          </label>
+          <RefreshButton />
+        </div>
       </div>
 
       <FilterBar

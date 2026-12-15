@@ -249,7 +249,9 @@ async def explore(
     now = utcnow()
     taste = await picks.load_taste(db, user.id)
     # Explore covers the whole catalogue and the user's own repos, not only their packs.
-    everything = picks.Taste(level=taste.level, skills=taste.skills, timezone=taste.timezone)
+    everything = picks.Taste(
+        level=taste.level, skills=taste.skills, timezone=taste.timezone, prefs=taste.prefs
+    )
     rows = await picks.ranked(db, user.id, everything, now)
     mine = set(
         await db.scalars(

@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from firstpr_api.deps import Jobs, current_user, get_db, get_jobs, get_settings, require_csrf
 from firstpr_api.settings import Settings
-from firstpr_platform import accounts, plan
+from firstpr_platform import accounts, plan, promote
 from firstpr_platform.db import RepoSync, User, Watch
 from firstpr_platform.github_oauth import GitHubAuthError
 
@@ -26,11 +26,25 @@ class LastSync(BaseModel):
     open_issues: int
 
 
+class Analysis(BaseModel):
+    """What the sync found, and whether the repo is good enough for everyone's Trending."""
+
+    analysed: bool
+    health: int | None
+    health_reasons: list[str]
+    free_issues: int
+    on_trending: bool
+    good_enough: bool
+    blockers: list[str]
+    verdict: str
+
+
 class WatchOut(BaseModel):
     full_name: str
     added_at: datetime
     synced_with: Literal["app", "you"]
     last_sync: LastSync | None
+    analysis: Analysis
 
 
 class WatchIn(BaseModel):
@@ -39,10 +53,12 @@ class WatchIn(BaseModel):
 
 async def _list(db: AsyncSession, user: User) -> list[WatchOut]:
     sync_plan = await plan.build(db)
-    rows = await db.scalars(select(Watch).where(Watch.user_id == user.id).order_by(Watch.id))
+    rows = list(await db.scalars(select(Watch).where(Watch.user_id == user.id).order_by(Watch.id)))
+    found = await promote.assess(db, [w.repo_full_name for w in rows])
     out = []
     for watch in rows:
         last = await db.get(RepoSync, watch.repo_full_name)
+        a = found[watch.repo_full_name.lower()]
         out.append(
             WatchOut(
                 full_name=watch.repo_full_name,
@@ -55,6 +71,16 @@ async def _list(db: AsyncSession, user: User) -> list[WatchOut]:
                 )
                 if last
                 else None,
+                analysis=Analysis(
+                    analysed=a.analysed,
+                    health=a.health,
+                    health_reasons=a.health_reasons,
+                    free_issues=a.free_issues,
+                    on_trending=a.in_catalogue,
+                    good_enough=a.passes,
+                    blockers=a.blockers,
+                    verdict=a.verdict,
+                ),
             )
         )
     return out

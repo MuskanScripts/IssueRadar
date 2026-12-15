@@ -58,6 +58,20 @@ async def current_user(
     return user
 
 
+async def optional_user(
+    request: Request,
+    db: AsyncSession = Depends(get_db),  # noqa: B008
+    redis: Redis = Depends(get_redis),  # noqa: B008
+    settings: Settings = Depends(get_settings),  # noqa: B008
+) -> User | None:
+    """The signed-in user, or None for a visitor. For pages that show visitors less."""
+    raw = request.cookies.get(sessions.SESSION_COOKIE)
+    if not raw:
+        return None
+    user, _ = await sessions.load(db, redis, raw, settings)
+    return user
+
+
 def require_csrf(request: Request) -> None:
     """Double-submit check for every request that changes something."""
     cookie = request.cookies.get(sessions.CSRF_COOKIE, "")

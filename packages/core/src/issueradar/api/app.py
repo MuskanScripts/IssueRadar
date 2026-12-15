@@ -20,6 +20,7 @@ from sqlalchemy import func, select
 
 from issueradar import __version__
 from issueradar.api import profile as profile_store
+from issueradar.api.refresh import Refresher, SyncRunner
 from issueradar.brand import BRAND
 from issueradar.config.settings import Settings
 from issueradar.digest import DigestBuilder, mark
@@ -53,6 +54,27 @@ class Meta(BaseModel):
     tagline: str
     demo: bool
     token_configured: bool
+    can_refresh: bool
+
+
+class RefreshCountsOut(BaseModel):
+    repos_synced: int
+    repos_failed: int
+    new_issues: int
+    updated_issues: int
+    closed_issues: int
+    open_issues: int
+
+
+class RefreshOut(BaseModel):
+    """The Refresh button: whether a sync is running and what the last one changed."""
+
+    available: bool
+    state: Literal["idle", "running", "done", "failed"]
+    started_at: datetime | None
+    finished_at: datetime | None
+    counts: RefreshCountsOut
+    message: str | None
 
 
 class IssueOut(BaseModel):
@@ -277,6 +299,7 @@ def create_app(
     demo: bool = False,
     token_configured: bool = False,
     web_dist: Path | None = None,
+    sync_runner: SyncRunner | None = None,
 ) -> FastAPI:
     app = FastAPI(
         title=f"{BRAND.name} API",
@@ -289,6 +312,20 @@ def create_app(
 
     def radar() -> Radar:
         return Radar(db, settings, rules, profile_store.load(db) or file_profile)
+
+    # Demo data is never mixed with real data, so demo mode cannot refresh.
+    refresher = Refresher(db, None if demo else sync_runner)
+
+    def refresh_out() -> RefreshOut:
+        status = refresher.status
+        return RefreshOut(
+            available=refresher.available,
+            state=status.state,
+            started_at=status.started_at,
+            finished_at=status.finished_at,
+            counts=RefreshCountsOut(**vars(status.counts)),
+            message=status.message,
+        )
 
     def find_report(repo: str, number: int) -> IssueReport:
         report = radar().report_for(repo, number)
@@ -311,7 +348,21 @@ def create_app(
             tagline=BRAND.tagline,
             demo=demo,
             token_configured=token_configured,
+            can_refresh=refresher.available,
         )
+
+    @app.get("/api/refresh", response_model=RefreshOut)
+    def refresh_state() -> RefreshOut:
+        return refresh_out()
+
+    @app.post("/api/refresh", response_model=RefreshOut, status_code=202)
+    def refresh() -> RefreshOut:
+        """Sync the watched repos from GitHub in the background (read-only toward GitHub)."""
+        if not refresher.available:
+            reason = "demo data" if demo else f"no GitHub token ({BRAND.env('GITHUB_TOKEN')})"
+            raise HTTPException(409, f"Refresh is not available: {reason}.")
+        refresher.start()  # a click while one runs just shows that run
+        return refresh_out()
 
     @app.get("/api/issues", response_model=list[IssueOut])
     def issues(

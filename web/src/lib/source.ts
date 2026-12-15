@@ -5,6 +5,7 @@ import type {
   Meta,
   Profile,
   Pull,
+  RefreshState,
   Repo,
   SavedView,
   SettingsInfo,
@@ -84,3 +85,8 @@ export const httpSource: DataSource = {
   feedback: (i, verdict) =>
     call(`${issuePath(i)}/feedback`, { method: "POST", body: JSON.stringify({ verdict }) }),
 };
+
+/** The Refresh button (live data only): the state of the background sync. */
+export const getRefresh = () => call<RefreshState>("/api/refresh");
+/** Start a sync from GitHub in the background (read-only toward GitHub). */
+export const startRefresh = () => call<RefreshState>("/api/refresh", { method: "POST" });

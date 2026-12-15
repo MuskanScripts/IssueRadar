@@ -1,0 +1,26 @@
+# Local override: port 8080 is taken on this machine (a Java/Jenkins server),
+# so the platform is served on http://localhost:8090 instead.
+#
+#   docker compose -f infra/compose/compose.yaml -f infra/compose/compose.local.yaml up --build -d
+#
+# GitHub App URLs must use 8090 too:
+#   Homepage  http://localhost:8090
+#   Callback  http://localhost:8090/api/v1/auth/github/callback
+#   Setup     http://localhost:8090/api/v1/github/installed
+
+services:
+  api:
+    environment:
+      FIRSTPR_PUBLIC_URL: http://localhost:8090
+  worker:
+    environment:
+      FIRSTPR_PUBLIC_URL: http://localhost:8090
+      # GitHub's webhooks cannot reach localhost, so check pull requests more often
+      # than the default 2 hours.
+      FIRSTPR_TRACK_EVERY_MINUTES: "30"
+  web:
+    environment:
+      SITE_URL: http://localhost:8090
+  proxy:
+    ports: !override
+      - "127.0.0.1:8090:80"

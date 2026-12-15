@@ -163,3 +163,52 @@ async def test_a_hold_past_48_hours_no_longer_hides_the_issue(db: AsyncSession) 
     assert await picks.ranked(db, 2, taste, NOW + timedelta(hours=47)) == []
     later = await picks.ranked(db, 2, taste, NOW + timedelta(hours=49))
     assert [card.number for card, _ in later] == [1]
+
+
+def _fit(score: float) -> picks.Fit:
+    return picks.Fit(score, {}, [])
+
+
+def test_pick_order_prefers_healthy_repos() -> None:
+    sick = card(1, repo_full_name="a/sick", health=30)
+    healthy = card(2, repo_full_name="b/healthy", health=80)
+    unknown = card(3, repo_full_name="c/unknown", health=None)
+    ordered = picks.pick_order(
+        [(sick, _fit(0.9)), (unknown, _fit(0.8)), (healthy, _fit(0.5))], set(), "s"
+    )
+    assert ordered[0][0] is healthy
+
+
+def test_pick_order_moves_away_from_recent_repos() -> None:
+    again = card(1, repo_full_name="a/again")
+    new = card(2, repo_full_name="b/new")
+    ordered = picks.pick_order([(again, _fit(0.9)), (new, _fit(0.5))], {"a/again"}, "s")
+    assert ordered[0][0] is new
+
+
+def test_pick_order_spreads_over_repos_and_varies_with_the_seed() -> None:
+    busy = [(card(n, repo_full_name="busy/repo"), _fit(1 - n / 100)) for n in range(1, 8)]
+    others = [(card(10 + n, repo_full_name=f"other/r{n}"), _fit(0.98)) for n in range(4)]
+    seen_first = set()
+    for seed in range(30):
+        ordered = picks.pick_order(busy + others, set(), str(seed))
+        top_repos = [c.repo_full_name for c, _ in ordered[: picks.PICK_SHORTLIST]]
+        assert len(set(top_repos)) == len(top_repos)  # one issue per repo in the shortlist
+        seen_first.add(ordered[0][0].repo_full_name)
+    assert len(seen_first) > 1  # not the same repo every time
+    assert len(picks.pick_order(busy + others, set(), "x")) == len(busy + others)
+
+
+async def test_tomorrows_pick_comes_from_another_repo(db: AsyncSession) -> None:
+    db.add(CatalogueRepo(full_name="pallets/flask", source="pack"))
+    db.add(CatalogueRepo(full_name="psf/requests", source="pack"))
+    db.add(User(id=1, handle="u1"))
+    db.add(Profile(user_id=1, level="beginner", packs=[], timezone="UTC", onboarded_at=NOW))
+    db.add_all(card(n) for n in range(1, 4))
+    db.add_all(card(n, repo_full_name="psf/requests") for n in range(1, 4))
+    await db.commit()
+    first = await picks.todays_pick(db, 1, NOW)
+    assert first is not None
+    first_repo = first.card.repo_full_name
+    second = await picks.todays_pick(db, 1, NOW + timedelta(days=1))
+    assert second is not None and second.card.repo_full_name != first_repo

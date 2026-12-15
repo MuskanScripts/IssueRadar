@@ -43,6 +43,7 @@ from issueradar.sync import SyncService, watchlist
 from issueradar.sync.enrich import Enricher
 from issueradar.sync.etag_check import measure
 from issueradar.sync.pack_check import RepoCheck, check_repo
+from issueradar.sync.service import SyncReport
 from issueradar.sync.single import IssueUrlError, ensure_issue, is_stored, parse_issue_ref
 
 T = TypeVar("T")
@@ -1155,14 +1156,29 @@ def serve(
     db = _database(settings)
     token, _ = token_from_env(os.environ)
     web = _web_dist()
+    rules = _rules()
+
+    async def sync_runner() -> SyncReport:
+        """What the dashboard's Refresh button runs: the same sync as `firstpr sync`."""
+        async with _client(settings, db) as client:
+            service = SyncService(
+                db,
+                client,
+                settings,
+                enricher=Enricher(db, client, settings, rules),
+                radar=Radar(db, settings, rules, None),
+            )
+            return await service.run()
+
     api = create_app(
         db,
         settings,
-        _rules(),
+        rules,
         file_profile=_profile(skills),
         demo=demo,
         token_configured=bool(token),
         web_dist=web,
+        sync_runner=sync_runner if token else None,
     )
     where = f"http://{host}:{port}"
     if web is None:

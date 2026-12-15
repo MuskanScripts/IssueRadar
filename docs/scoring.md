@@ -167,7 +167,75 @@ low_competition = 1 - min(comments / 10, 1), halved for LIKELY_FREE
 A repo with no health score yet counts as 50. Each ranked issue also gets one
 line saying why it is there, built from the parts that stand out.
 
-## 6. Checking the engines
+## 6. Trending (hosted platform)
+
+Code: [`firstpr_platform/trending.py`](../packages/platform/src/firstpr_platform/trending.py)
+
+GitHub has no Trending API, so the ranking is built from official APIs:
+
+1. **Candidates**, once a day, from the Search API (about 36 requests): the
+   top 1,000 repos created in the last 30 days with over 50 stars, and for
+   each of 13 languages the top 100 active repos with over 1,000 stars and the
+   top 100 repos created in the last 90 days. Each is stored once, by GitHub's
+   repo id, so a renamed repo stays one row. Repos no search returns for 30
+   days stop being refreshed.
+2. **Snapshots**, every hour: one GraphQL query per 25 candidates reads
+   stars, forks, open "good first issue" and "help wanted" issues and commits
+   on the default branch in the last 7 days. Star and fork counts are kept
+   hourly for two days and daily (the first count of the UTC day) for 35 days.
+   Batches are small because counting each repo's commits is heavy: 100 repos
+   per query overran GitHub's time limit (a 502 gateway page), 25 take about 2
+   seconds. A batch GitHub still gives up on is split in half and retried, and a
+   repo that keeps failing is skipped until the next hour, so one bad answer never
+   stops the run.
+3. **Gains** for each window (day 24 h, week 7 days, month 30 days): current
+   count minus the count at the window's start. A repo created inside the
+   window counts everything (`new`). While history is shorter than the window,
+   the gain is measured from the first snapshot and the page says "measured
+   since" that date. Archived repos, forks and repos with no star gain are
+   left out.
+4. **Score**, for the repos that gained stars in that window:
+
+   ```
+   T = 0.5 N(stars gained) + 0.2 N(forks gained) + 0.2 N(commits, 7 days)
+     + 0.1 N(good first issues + help wanted)
+   N(x) = (log(1 + x) - min) / (max - min), over that window's candidates
+   ```
+
+   The log keeps one viral repo from pushing every other score close to 0.
+   A repo that lost stars or forks counts as 0, never below. When every
+   candidate has the same value for a signal (or there is only one), that
+   signal gives each the middle, 0.5, so a lone or tied repo is not "the worst".
+   T is between 0 and 1, shown as 0 to 100 and labelled a *rank score*: it
+   compares repos within the same list, so a repo's score can change tomorrow
+   with no change of its own. A language list is the global list filtered, with
+   the same scores.
+5. **What changed**: each hourly run compares the new global list of each
+   window with the previous one and stores how many repos entered, left or
+   moved. The page shows it under "Updated N min ago", or "Nothing changed since
+   the last hourly update" when the list is the same.
+
+Everyone reads the same `trending_ranks` rows.
+
+### Who joins the shared catalogue
+
+One rule for every way in, in
+[`firstpr_platform/promote.py`](../packages/platform/src/firstpr_platform/promote.py):
+
+| Source | How it gets in | Limit | Can be retired by the rule |
+|---|---|---|---|
+| `pack` | A starter pack repo | none | no |
+| `admin` | Added on /admin | none | no |
+| `community` | Added to someone's My repos and cleared the bar after its first sync | none | yes |
+| `trending` | The week's top repos with at least 3 good first issues | 5 a day, 50 in total (`FIRSTPR_TRENDING_CATALOGUE_PER_DAY`, `FIRSTPR_TRENDING_CATALOGUE_CAP`) | yes |
+
+The bar: health 75 or more, at least 3 free issues, not archived, not opted
+out. Community and trending repos still failing it 7 days after joining are
+retired after the next catalogue sync, which also frees room under the trending
+cap. A repo the sync has not reached yet, and an opted-out repo (its row keeps
+the opt-out), are never retired. Admins can remove any repo by hand.
+
+## 7. Checking the engines
 
 `firstpr eval run eval/labels.csv` compares these rules with issues you
 labelled by hand: precision and recall for FREE (strict: only FREE counts;

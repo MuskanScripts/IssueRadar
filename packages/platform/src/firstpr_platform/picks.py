@@ -13,6 +13,7 @@ issue at the same time.
 from __future__ import annotations
 
 import hashlib
+import random
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from functools import lru_cache
@@ -22,7 +23,7 @@ from sqlalchemy import exists, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from firstpr_platform import plan
+from firstpr_platform import plan, preferences
 from firstpr_platform.db import (
     ACTIVE,
     CatalogueRepo,
@@ -43,6 +44,14 @@ HOLD = timedelta(hours=48)
 # Once someone started working on an issue, it stays theirs this long.
 WORK_HOLD = timedelta(days=30)
 SWAPS_PER_DAY = 3
+# Daily picks prefer repos at least this healthy (maintainers reply and merge).
+PICK_MIN_HEALTH = 60
+# ...and repos the user was not picked from this recently, so picks vary.
+RECENT_REPOS = timedelta(days=7)
+# The pick is drawn from this many of the best candidates, not always the top one.
+PICK_SHORTLIST = 5
+# ...but only among ones about as good as the best (fit within this of it, 0 to 1).
+PICK_CLOSE = 0.08
 SWAPPED = "swapped"
 EXPIRED = "expired"
 OPEN_STATES = (Availability.FREE.value, Availability.LIKELY_FREE.value)
@@ -69,6 +78,8 @@ class Taste:
     skills: stack.SkillProfile | None = None
     packs: list[str] = field(default_factory=list)
     timezone: str = "UTC"
+    # The user's own ranking weights and filters.
+    prefs: preferences.Prefs = field(default_factory=preferences.Prefs)
 
 
 @dataclass
@@ -98,6 +109,7 @@ async def load_taste(db: AsyncSession, user_id: int) -> Taste:
         skills=skills,
         packs=list(profile.packs or []),
         timezone=profile.timezone,
+        prefs=preferences.from_json(profile.prefs),
     )
 
 
@@ -130,6 +142,11 @@ def fit(card: IssueCard, taste: Taste, now: datetime) -> Fit | None:
     )
     match = stack.match(repo, list(card.paths), taste.skills, settings.stack)
     tier_fit = stack.tier_fit(tier, taste.level)
+    weights = settings.ranking
+    if taste.prefs.custom_ranking:
+        weights = weights.model_copy(
+            update={"weights": preferences.engine_weights(taste.prefs.ranking)}
+        )
     result = ranking.score(
         ranking.RankInputs(
             availability=availability,
@@ -140,7 +157,7 @@ def fit(card: IssueCard, taste: Taste, now: datetime) -> Fit | None:
             updated_at=card.updated_at,
             comments=card.comments,
         ),
-        settings.ranking,
+        weights,
         now,
     )
     if result is None:
@@ -256,6 +273,13 @@ async def ranked(
         )
     out = []
     for card in await db.scalars(query):
+        if not taste.prefs.allows(
+            issue_type=card.issue_type,
+            health=card.health,
+            stars=card.stars,
+            discussion=card.discussion_first,
+        ):
+            continue
         result = fit(card, taste, now)
         if result is not None:
             out.append((card, result))
@@ -284,13 +308,65 @@ async def log(
     )
 
 
+async def recent_pick_repos(db: AsyncSession, user_id: int, now: datetime) -> set[str]:
+    """Lower-case names of the repos this user was picked from lately."""
+    names = await db.scalars(
+        select(IssueCard.repo_full_name)
+        .join(Reservation, Reservation.card_id == IssueCard.id)
+        .where(Reservation.user_id == user_id, Reservation.reserved_at >= now - RECENT_REPOS)
+    )
+    return {name.lower() for name in names}
+
+
+def pick_order(
+    candidates: list[tuple[IssueCard, Fit]], recent: set[str], seed: str
+) -> list[tuple[IssueCard, Fit]]:
+    """The order to try daily-pick candidates in (they arrive best fit first).
+
+    Healthy repos come before unhealthy ones, and repos not picked lately before
+    ones that were. Each repo's best issue comes before its second best, so one
+    busy repo cannot fill the list. The first PICK_SHORTLIST are shuffled with a
+    seed, so the pick is one of the best few rather than always the same one.
+    """
+
+    def group(card: IssueCard) -> int:
+        healthy = card.health is not None and card.health >= PICK_MIN_HEALTH
+        repeat = card.repo_full_name.lower() in recent
+        return (0 if healthy else 2) + (1 if repeat else 0)
+
+    seen: dict[str, int] = {}
+    keyed = []
+    for position, (card, result) in enumerate(candidates):
+        repo = card.repo_full_name.lower()
+        nth_in_repo = seen.get(repo, 0)
+        seen[repo] = nth_in_repo + 1
+        keyed.append(((group(card), nth_in_repo, position), (card, result)))
+    keyed.sort(key=lambda item: item[0])
+    ordered = [pair for _, pair in keyed]
+    if not ordered:
+        return ordered
+    best_group = keyed[0][0][:2]
+    best_score = ordered[0][1].score
+    top = [
+        pair
+        for key, pair in keyed[:PICK_SHORTLIST]
+        if key[:2] == best_group and pair[1].score >= best_score - PICK_CLOSE
+    ]
+    random.Random(seed).shuffle(top)  # noqa: S311 - variety, not security
+    return top + ordered[len(top) :]
+
+
 async def _hold_best(
     db: AsyncSession, user_id: int, taste: Taste, day: str, now: datetime, action: str
 ) -> Reservation | None:
+    recent = await recent_pick_repos(db, user_id, now)
+    seed = f"{user_id}:{day}:{await swaps_today(db, user_id, day)}"
+    ordered = pick_order(
+        (await ranked(db, user_id, taste, now, fresh_only=True))[:50], recent, seed
+    )
     # Plain values: a rollback below expires the loaded rows.
     candidates = [
-        (card.id, card.repo_full_name, card.number, result)
-        for card, result in (await ranked(db, user_id, taste, now, fresh_only=True))[:10]
+        (card.id, card.repo_full_name, card.number, result) for card, result in ordered[:10]
     ]
     for card_id, repo, number, result in candidates:
         db.add(
