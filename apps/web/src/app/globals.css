@@ -1,5 +1,8 @@
 @import "tailwindcss";
 
+/* Light colours are the default. Dark ones apply when the system asks for dark and the
+   person has not picked light, or when they picked dark with the theme switch
+   (data-theme on <html>, set before the first paint by the script in app/layout.tsx). */
 :root {
   --bg: #f3f5f7;
   --surface: #ffffff;
@@ -15,10 +18,11 @@
   --heat-2: #72c9bb;
   --heat-3: #2a9d8f;
   --heat-4: #0b6b63;
+  color-scheme: light;
 }
 
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
     --bg: #0e1419;
     --surface: #151d24;
     --ink: #e6edf3;
@@ -34,6 +38,23 @@
     --heat-4: #6ad8c8;
     color-scheme: dark;
   }
+}
+
+:root[data-theme="dark"] {
+  --bg: #0e1419;
+  --surface: #151d24;
+  --ink: #e6edf3;
+  --ink-2: #93a3b2;
+  --line: #26323d;
+  --accent: #3fc1b3;
+  --accent-ink: #06201d;
+  --good: #5fd48a;
+  --warn: #f0a35e;
+  --heat-1: #164a45;
+  --heat-2: #1d7268;
+  --heat-3: #2fa597;
+  --heat-4: #6ad8c8;
+  color-scheme: dark;
 }
 
 @theme inline {
@@ -52,4 +73,10 @@ body {
   background: var(--bg);
   color: var(--ink);
   font-family: system-ui, "Segoe UI", sans-serif;
+}
+
+/* A focus ring everyone can see, on every theme. */
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }

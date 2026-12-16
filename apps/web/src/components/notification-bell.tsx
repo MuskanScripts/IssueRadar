@@ -34,7 +34,7 @@ export function NotificationBell() {
   return (
     <Link
       href="/notifications"
-      className="relative rounded-md px-2 py-1 text-ink-2 hover:bg-surface hover:text-ink"
+      className="relative rounded-md p-2 text-ink-2 hover:bg-bg hover:text-ink"
       aria-label={unread ? `Notifications, ${unread} unread` : "Notifications"}
     >
       <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
@@ -42,9 +42,8 @@ export function NotificationBell() {
         <path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" />
       </svg>
       {unread ? (
-        <span className="absolute -right-1 -top-1 min-w-5 rounded-full bg-accent px-1 text-center text-xs font-bold text-accent-ink">
-          {unread > 99 ? "99+" : unread}
-        </span>
+        // A dot, not a number: the count is in the label and on the notifications page.
+        <span className="absolute right-1 top-1 h-2.5 w-2.5 rounded-full bg-accent ring-2 ring-surface" />
       ) : null}
     </Link>
   );

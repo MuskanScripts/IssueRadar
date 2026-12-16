@@ -32,6 +32,11 @@ FEATURES = (
     "learned-ranking",
     "career-paths",
     "teams",
+    # Pages in the sidebar that are not built yet.
+    "repositories",
+    "radar",
+    "daily-digest",
+    "search",
 )
 MAX_SKILLS = 30
 

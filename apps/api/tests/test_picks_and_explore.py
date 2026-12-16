@@ -270,6 +270,20 @@ def test_events_and_interest_are_recorded(client: TestClient, sync_db: OrmSessio
     assert bad.status_code == 422
 
 
+def test_the_sidebar_coming_soon_pages_can_be_asked_for(client: TestClient) -> None:
+    sign_in(client)
+    onboard(client)
+    for feature in ("repositories", "radar", "daily-digest", "search"):
+        resp = client.post("/api/v1/me/interest", json={"feature": feature}, headers=csrf(client))
+        assert resp.status_code == 200, feature
+    assert client.get("/api/v1/me/interest").json() == [
+        "daily-digest",
+        "radar",
+        "repositories",
+        "search",
+    ]
+
+
 PREFS = {
     "trending": {"stars": 10, "forks": 0, "commits": 80, "good_issues": 10},
     "ranking": {

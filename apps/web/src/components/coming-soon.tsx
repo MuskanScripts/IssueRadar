@@ -13,7 +13,11 @@ export type Feature =
   | "weekly-challenges"
   | "learned-ranking"
   | "career-paths"
-  | "teams";
+  | "teams"
+  | "repositories"
+  | "radar"
+  | "daily-digest"
+  | "search";
 
 function useInterest() {
   return useQuery({
