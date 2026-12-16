@@ -395,3 +395,29 @@ export type WatchedRepo = {
     verdict: string;
   };
 };
+
+export type SearchKind = "issues" | "repos" | "people";
+export type SearchResults = {
+  query: string;
+  // False when the query was too short to search.
+  searched: boolean;
+  issues: {
+    repo: string;
+    number: number;
+    title: string;
+    language: string | null;
+    tier: string;
+    availability_label: string;
+  }[];
+  repos: { full_name: string; description: string | null; language: string | null; open_issues: number }[];
+  people: { handle: string; name: string | null; avatar_url: string | null }[];
+};
+
+/** Searches stored data only; the API never asks GitHub for it. */
+export function searchAll(q: string, limit = 5): Promise<SearchResults> {
+  const params = new URLSearchParams({ q, limit: String(limit) });
+  return getJson<SearchResults>(`/api/v1/search?${params}`, "search results");
+}
+
+export const SEARCH_HINT =
+  "Try fewer words, part of a repo name such as flask, or a GitHub handle.";

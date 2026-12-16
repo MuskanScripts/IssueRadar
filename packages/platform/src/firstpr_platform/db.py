@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 
 from sqlalchemy import (
     JSON,
@@ -21,8 +21,11 @@ from sqlalchemy import (
     Index,
     Integer,
     LargeBinary,
+    Table,
     TypeDecorator,
     UniqueConstraint,
+    func,
+    literal_column,
     text,
 )
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
@@ -562,6 +565,44 @@ class TrendingRank(Base):
     # When the gain is measured from: the window start, or later while history builds up.
     since: Mapped[datetime] = mapped_column(UTCDateTime)
     computed_at: Mapped[datetime] = mapped_column(UTCDateTime)
+
+
+# Full-text search (firstpr_platform.search). One expression per kind of result; the GIN
+# indexes below are built on exactly these, so PostgreSQL can use them. "simple" keeps
+# words as written (no English stemming), which suits repo names and handles.
+
+
+def _words(column: Any) -> Any:
+    """Punctuation in names becomes spaces, so "pallets/flask" is two words."""
+    return func.translate(column, literal_column("'/-_.'"), literal_column("'    '"))
+
+
+def _document(*parts: Any) -> Any:
+    joined = parts[0]
+    for part in parts[1:]:
+        joined = joined.op("||")(literal_column("' '")).op("||")(part)
+    return func.to_tsvector(literal_column("'simple'"), joined)
+
+
+_cards = IssueCard.__table__.c
+_users = User.__table__.c
+ISSUE_DOCUMENT = _document(_cards.title, _words(_cards.repo_full_name))
+REPO_DOCUMENT = _document(
+    _words(_cards.repo_full_name),
+    func.coalesce(_cards.repo_description, literal_column("''")),
+)
+PERSON_DOCUMENT = _document(_words(_users.handle), func.coalesce(_users.name, literal_column("''")))
+
+# PostgreSQL only: SQLite has no full-text search, and search falls back to LIKE there.
+# A function index cannot find its table by itself, so each is added to its table.
+for _table, _name, _document_expr in (
+    (cast(Table, IssueCard.__table__), "ix_issue_cards_search", ISSUE_DOCUMENT),
+    (cast(Table, IssueCard.__table__), "ix_issue_cards_repo_search", REPO_DOCUMENT),
+    (cast(Table, User.__table__), "ix_users_search", PERSON_DOCUMENT),
+):
+    _table.append_constraint(
+        Index(_name, _document_expr, postgresql_using="gin").ddl_if(dialect="postgresql")
+    )
 
 
 def session_factory(engine: AsyncEngine) -> async_sessionmaker[AsyncSession]:
