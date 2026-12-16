@@ -26,9 +26,11 @@ deleted after 30 days.
 ### Or: AWS (free for up to 6 months)
 
 New AWS accounts get up to $200 of credits for 6 months instead of a forever-free server.
-**EC2 → Launch instance:** Ubuntu 24.04, **t4g.small** (ARM, 2 GB; about $12 a month, so the
+**EC2 → Launch instance:** Ubuntu 24.04, **t3.small** (x86, 2 GB; about $15 a month, so the
 credits last the full 6 months), a 30 GB gp3 disk, and a security group allowing SSH from your
-IP plus HTTP and HTTPS from anywhere. Then **Elastic IPs → Allocate** and associate it with the
+IP plus HTTP and HTTPS from anywhere. Under **Advanced details → Credit specification**, choose
+**Standard**: the default, Unlimited, bills extra whenever the CPU runs hot for long (the first
+build, a big sync), while Standard only slows down. Then **Elastic IPs → Allocate** and associate it with the
 instance, so the address survives restarts. The script adds swap on small servers.
 Set a **budget alert** (Billing → Budgets) at $1 so you hear before anything is charged, and
 move to another server or a paid plan before the credits or the 6 months run out.
