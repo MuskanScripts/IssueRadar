@@ -168,6 +168,8 @@ class Me(BaseModel):
     github: GitHubStatus
     # False until the user finished or skipped onboarding.
     onboarded: bool
+    # The theme they picked; None follows their system setting.
+    theme: Literal["light", "dark"] | None = None
 
 
 @router.get("/me", response_model=Me)
@@ -196,4 +198,15 @@ async def me(
         role="admin" if user.role == "admin" else "user",
         github=GitHubStatus(login=account.login, status=status),
         onboarded=profile is not None and profile.onboarded_at is not None,
+        theme=_theme(profile),
     )
+
+
+def _theme(profile: Profile | None) -> Literal["light", "dark"] | None:
+    if profile is None:
+        return None
+    if profile.theme == "light":
+        return "light"
+    if profile.theme == "dark":
+        return "dark"
+    return None

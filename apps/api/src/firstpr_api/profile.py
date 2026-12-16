@@ -178,6 +178,31 @@ async def save_profile(
     return await _read(db, user)
 
 
+class ThemeIn(BaseModel):
+    # "system" clears the choice, so the site follows the device again.
+    theme: Literal["light", "dark", "system"]
+
+
+class ThemeOut(BaseModel):
+    theme: Literal["light", "dark"] | None
+
+
+@router.put("/me/theme", response_model=ThemeOut, dependencies=[Depends(require_csrf)])
+async def save_theme(
+    body: ThemeIn,
+    user: User = Depends(current_user),  # noqa: B008
+    db: AsyncSession = Depends(get_db),  # noqa: B008
+) -> ThemeOut:
+    profile = await db.get(Profile, user.id)
+    if profile is None:
+        profile = Profile(user_id=user.id)
+        db.add(profile)
+    chosen: Literal["light", "dark"] | None = None if body.theme == "system" else body.theme
+    profile.theme = chosen
+    await db.commit()
+    return ThemeOut(theme=chosen)
+
+
 @router.get("/me/interest", response_model=list[str])
 async def my_interest(
     user: User = Depends(current_user),  # noqa: B008

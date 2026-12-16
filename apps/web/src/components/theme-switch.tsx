@@ -1,9 +1,13 @@
 "use client";
 
-import { useSyncExternalStore } from "react";
-import { THEME_CHANGED as CHANGED, THEME_KEY as KEY, type Theme } from "@/lib/theme";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useSyncExternalStore } from "react";
+import { sendJson, type Me } from "@/lib/api";
+import { THEME_CHANGED, applyTheme, type Theme } from "@/lib/theme";
 
-function current(): Theme {
+export type ThemeChoice = Theme | "system";
+
+function shown(): Theme {
   const picked = document.documentElement.dataset.theme;
   if (picked === "light" || picked === "dark") return picked;
   return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
@@ -12,36 +16,65 @@ function current(): Theme {
 function subscribe(onChange: () => void) {
   const media = window.matchMedia("(prefers-color-scheme: dark)");
   media.addEventListener("change", onChange);
-  window.addEventListener(CHANGED, onChange);
+  window.addEventListener(THEME_CHANGED, onChange);
   return () => {
     media.removeEventListener("change", onChange);
-    window.removeEventListener(CHANGED, onChange);
+    window.removeEventListener(THEME_CHANGED, onChange);
   };
 }
 
-/** Light or dark, remembered in this browser. Follows the system until it is used. */
-export function ThemeSwitch() {
-  // Null on the server: the theme is only known in the browser.
-  const theme = useSyncExternalStore<Theme | null>(subscribe, current, () => null);
-  const next: Theme = theme === "dark" ? "light" : "dark";
+/** The theme on screen now. Null on the server, where it is not known. */
+export function useShownTheme() {
+  return useSyncExternalStore<Theme | null>(subscribe, shown, () => null);
+}
 
-  function flip() {
-    document.documentElement.dataset.theme = next;
-    try {
-      localStorage.setItem(KEY, next);
-    } catch {
-      // Private browsing: the switch still works until the tab closes.
-    }
-    window.dispatchEvent(new Event(CHANGED));
-  }
+/** The account's theme wins over this browser's copy, so it follows the person between
+ * devices. Runs once the account has loaded and again whenever it changes. */
+export function useAccountTheme(me: Me) {
+  useEffect(() => {
+    applyTheme(me.theme);
+  }, [me.theme]);
+}
+
+/** Saves a theme to the account. It shows at once and goes back if saving fails. */
+export function useSaveTheme() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (choice: ThemeChoice) =>
+      sendJson<{ theme: Theme | null }>("/api/v1/me/theme", "save the theme", {
+        method: "PUT",
+        json: { theme: choice },
+      }),
+    onMutate: (choice) => {
+      const before = queryClient.getQueryData<Me>(["me"]);
+      const theme = choice === "system" ? null : choice;
+      applyTheme(theme);
+      if (before) queryClient.setQueryData<Me>(["me"], { ...before, theme });
+      return { before };
+    },
+    onError: (_error, _choice, context) => {
+      if (context?.before) {
+        queryClient.setQueryData<Me>(["me"], context.before);
+        applyTheme(context.before.theme);
+      }
+    },
+  });
+}
+
+/** The sun or moon in the top bar: flips between light and dark and saves it. */
+export function ThemeSwitch() {
+  const theme = useShownTheme();
+  const save = useSaveTheme();
+  const next: Theme = theme === "dark" ? "light" : "dark";
+  const label = save.error ? "Could not save the theme. Try again" : `Switch to ${next} theme`;
 
   return (
     <button
       type="button"
-      onClick={flip}
+      onClick={() => save.mutate(next)}
       disabled={theme === null}
-      aria-label={`Switch to ${next} theme`}
-      title={`Switch to ${next} theme`}
+      aria-label={label}
+      title={label}
       className="rounded-md p-2 text-ink-2 hover:bg-bg hover:text-ink"
     >
       {theme === "dark" ? (

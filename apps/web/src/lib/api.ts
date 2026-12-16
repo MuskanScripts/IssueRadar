@@ -17,6 +17,8 @@ export type Me = {
   role: "user" | "admin";
   github: { login: string; status: "connected" | "reconnect_needed" };
   onboarded: boolean;
+  // The theme they picked; null follows their system setting.
+  theme: "light" | "dark" | null;
 };
 
 export type Level = "beginner" | "intermediate" | "pro";

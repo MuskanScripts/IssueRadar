@@ -375,3 +375,24 @@ def test_issue_preferences_filter_and_reorder_explore(
     }
     client.put("/api/v1/me/preferences", json=health_only, headers=csrf(client))
     assert numbers() == [5, 1]
+
+
+def test_the_theme_is_saved_per_user_and_system_clears_it(client: TestClient) -> None:
+    # Works before onboarding too: the switch is in the top bar of every page.
+    sign_in(client)
+    assert client.get("/api/v1/me").json()["theme"] is None
+
+    for theme in ("light", "dark"):
+        resp = client.put("/api/v1/me/theme", json={"theme": theme}, headers=csrf(client))
+        assert resp.status_code == 200
+        assert resp.json() == {"theme": theme}
+        assert client.get("/api/v1/me").json()["theme"] == theme
+
+    resp = client.put("/api/v1/me/theme", json={"theme": "system"}, headers=csrf(client))
+    assert resp.json() == {"theme": None}
+    assert client.get("/api/v1/me").json()["theme"] is None
+
+    bad = client.put("/api/v1/me/theme", json={"theme": "neon"}, headers=csrf(client))
+    assert bad.status_code == 422
+    no_csrf = client.put("/api/v1/me/theme", json={"theme": "dark"})
+    assert no_csrf.status_code == 403

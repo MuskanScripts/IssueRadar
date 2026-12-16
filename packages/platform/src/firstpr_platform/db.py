@@ -200,6 +200,8 @@ class Profile(Base):
     public: Mapped[bool] = mapped_column(Boolean, default=False)
     # Weights and filters the user tuned (firstpr_platform.preferences). Empty: defaults.
     prefs: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    # "light" or "dark" from the theme switch. None: follow the system setting.
+    theme: Mapped[str | None] = mapped_column(String(10))
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, onupdate=utcnow)
 
 

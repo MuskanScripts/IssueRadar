@@ -1,59 +1,61 @@
 @import "tailwindcss";
 
-/* Light colours are the default. Dark ones apply when the system asks for dark and the
-   person has not picked light, or when they picked dark with the theme switch
-   (data-theme on <html>, set before the first paint by the script in app/layout.tsx). */
+/* Two themes, violet accents (the #7C6CF0 family). Dark is the main one.
+   Light colours sit on :root; dark ones apply when the person picked dark (data-theme on
+   <html>, saved to their account and set before the first paint by the script in
+   app/layout.tsx), or when they picked nothing and the system asks for dark.
+   Every text colour reaches 4.5:1 on bg and surface in both themes: tests/contrast.test.mjs. */
 :root {
-  --bg: #f3f5f7;
+  --bg: #f6f5fb;
   --surface: #ffffff;
-  --ink: #14202b;
-  --ink-2: #51606e;
-  --line: #d9e0e7;
-  --accent: #0b6b63;
+  --ink: #1a1630;
+  --ink-2: #575170;
+  --line: #dedbea;
+  --accent: #5b49d6;
   --accent-ink: #ffffff;
-  --good: #1f7a3d;
-  --warn: #b4570b;
+  --good: #1d7239;
+  --warn: #a14e0b;
   /* Activity calendar: one hue, light to dark. Empty days use the line colour. */
-  --heat-1: #b9e4dd;
-  --heat-2: #72c9bb;
-  --heat-3: #2a9d8f;
-  --heat-4: #0b6b63;
+  --heat-1: #dcd7fb;
+  --heat-2: #b2a8f5;
+  --heat-3: #7c6cf0;
+  --heat-4: #4f3fc4;
   color-scheme: light;
 }
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --bg: #0e1419;
-    --surface: #151d24;
-    --ink: #e6edf3;
-    --ink-2: #93a3b2;
-    --line: #26323d;
-    --accent: #3fc1b3;
-    --accent-ink: #06201d;
+    --bg: #0f0d17;
+    --surface: #181523;
+    --ink: #eeecf6;
+    --ink-2: #aaa5c0;
+    --line: #2e2a3d;
+    --accent: #9a8cf7;
+    --accent-ink: #12101f;
     --good: #5fd48a;
     --warn: #f0a35e;
-    --heat-1: #164a45;
-    --heat-2: #1d7268;
-    --heat-3: #2fa597;
-    --heat-4: #6ad8c8;
+    --heat-1: #2a2450;
+    --heat-2: #43388f;
+    --heat-3: #6a5bd8;
+    --heat-4: #a497f8;
     color-scheme: dark;
   }
 }
 
 :root[data-theme="dark"] {
-  --bg: #0e1419;
-  --surface: #151d24;
-  --ink: #e6edf3;
-  --ink-2: #93a3b2;
-  --line: #26323d;
-  --accent: #3fc1b3;
-  --accent-ink: #06201d;
+  --bg: #0f0d17;
+  --surface: #181523;
+  --ink: #eeecf6;
+  --ink-2: #aaa5c0;
+  --line: #2e2a3d;
+  --accent: #9a8cf7;
+  --accent-ink: #12101f;
   --good: #5fd48a;
   --warn: #f0a35e;
-  --heat-1: #164a45;
-  --heat-2: #1d7268;
-  --heat-3: #2fa597;
-  --heat-4: #6ad8c8;
+  --heat-1: #2a2450;
+  --heat-2: #43388f;
+  --heat-3: #6a5bd8;
+  --heat-4: #a497f8;
   color-scheme: dark;
 }
 

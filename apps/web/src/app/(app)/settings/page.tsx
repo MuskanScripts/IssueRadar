@@ -2,8 +2,53 @@
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
+import { useSaveTheme, type ThemeChoice } from "@/components/theme-switch";
 import { getJson, sendJson, type EmailSettings } from "@/lib/api";
+import { useMe } from "../auth-gate";
 import { PreferencesForm } from "./preferences-form";
+
+const THEMES: { value: ThemeChoice; label: string; hint: string }[] = [
+  { value: "system", label: "Same as this device", hint: "Follows your system setting." },
+  { value: "dark", label: "Dark", hint: "Violet on near-black." },
+  { value: "light", label: "Light", hint: "Violet on white." },
+];
+
+function ThemeSection() {
+  const { data: me } = useMe();
+  const save = useSaveTheme();
+  if (!me) return null;
+  const current: ThemeChoice = me.theme ?? "system";
+  return (
+    <section className="flex flex-col gap-3 rounded-lg border border-line bg-surface p-5">
+      <fieldset className="flex flex-col gap-3">
+        <legend className="mb-1 font-semibold">Theme</legend>
+        <p className="text-sm text-ink-2">
+          Saved to your account, so it follows you to every device you sign in on.
+        </p>
+        {THEMES.map((option) => (
+          <label key={option.value} className="flex items-start gap-3">
+            <input
+              type="radio"
+              name="theme"
+              value={option.value}
+              checked={current === option.value}
+              onChange={() => save.mutate(option.value)}
+              className="mt-1 accent-[var(--accent)]"
+            />
+            <span>
+              <span className="block font-semibold">{option.label}</span>
+              <span className="text-sm text-ink-2">{option.hint}</span>
+            </span>
+          </label>
+        ))}
+      </fieldset>
+      <p aria-live="polite" className="text-sm text-ink-2">
+        {save.isSuccess ? "Saved." : ""}
+      </p>
+      {save.error ? <p className="text-sm text-warn">{save.error.message}</p> : null}
+    </section>
+  );
+}
 
 export default function SettingsPage() {
   const queryClient = useQueryClient();
@@ -31,6 +76,7 @@ export default function SettingsPage() {
   return (
     <main className="flex flex-col gap-5">
       <h1 className="text-3xl font-bold">Settings</h1>
+      <ThemeSection />
       <section className="flex flex-col gap-3 rounded-lg border border-line bg-surface p-5">
         <h2 className="font-semibold">Email</h2>
         <p className="text-sm text-ink-2">

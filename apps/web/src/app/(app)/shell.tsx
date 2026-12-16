@@ -1,9 +1,17 @@
 "use client";
 
+import { useAccountTheme } from "@/components/theme-switch";
 import { useHeartbeat } from "@/components/use-heartbeat";
+import type { Me } from "@/lib/api";
 import { AuthGate, ReconnectBanner } from "./auth-gate";
 import { Sidebar } from "./sidebar";
 import { TopBar } from "./top-bar";
+
+/** Applies the theme saved on the account. Renders nothing. */
+function AccountTheme({ me }: { me: Me }) {
+  useAccountTheme(me);
+  return null;
+}
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   useHeartbeat();
@@ -11,6 +19,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     <AuthGate>
       {(me) => (
         <div className="flex min-h-screen flex-col md:flex-row">
+          <AccountTheme me={me} />
           <a
             href="#content"
             className="sr-only focus:not-sr-only focus:absolute focus:left-2 focus:top-2 focus:z-50 focus:rounded-md focus:bg-surface focus:px-3 focus:py-2"
