@@ -19,7 +19,7 @@ from datetime import date, datetime, timedelta
 from functools import lru_cache
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from sqlalchemy import exists, func, select, update
+from sqlalchemy import delete, exists, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -27,6 +27,7 @@ from firstpr_platform import plan, preferences
 from firstpr_platform.db import (
     ACTIVE,
     CatalogueRepo,
+    HiddenIssue,
     IssueCard,
     Profile,
     RecommendationEvent,
@@ -248,7 +249,7 @@ async def swaps_today(db: AsyncSession, user_id: int, day: str) -> int:
 async def ranked(
     db: AsyncSession, user_id: int, taste: Taste, now: datetime, *, fresh_only: bool = False
 ) -> list[tuple[IssueCard, Fit]]:
-    """Open issues in the user's pool that nobody else holds, best fit first.
+    """Open issues in the user's pool that nobody else holds and they did not hide, best first.
 
     fresh_only also leaves out issues this user was picked before, so a swapped
     or expired pick does not come back.
@@ -262,10 +263,17 @@ async def ranked(
         Reservation.expires_at > now,  # a hold past its 48 hours no longer counts
         Reservation.user_id != user_id,
     )
+    # Dismissed for good, or snoozed and not back yet.
+    hidden = exists().where(
+        HiddenIssue.card_id == IssueCard.id,
+        HiddenIssue.user_id == user_id,
+        or_(HiddenIssue.until.is_(None), HiddenIssue.until > now),
+    )
     query = select(IssueCard).where(
         func.lower(IssueCard.repo_full_name).in_(names),
         IssueCard.availability.in_(OPEN_STATES),
         ~held_by_other,
+        ~hidden,
     )
     if fresh_only:
         query = query.where(
@@ -285,6 +293,35 @@ async def ranked(
             out.append((card, result))
     out.sort(key=lambda pair: (-pair[1].score, pair[0].id))
     return out
+
+
+SNOOZE = timedelta(days=7)
+
+
+async def hide(
+    db: AsyncSession, user_id: int, card: IssueCard, now: datetime, *, snooze: bool
+) -> datetime | None:
+    """Dismiss an issue for good, or snooze it for a week. Returns when it comes back.
+
+    Doing it again replaces the earlier choice, so a snoozed issue can be dismissed.
+    """
+    until = now + SNOOZE if snooze else None
+    row = await db.scalar(
+        select(HiddenIssue).where(HiddenIssue.user_id == user_id, HiddenIssue.card_id == card.id)
+    )
+    if row is None:
+        db.add(HiddenIssue(user_id=user_id, card_id=card.id, until=until, created_at=now))
+    else:
+        row.until, row.created_at = until, now
+    await db.flush()
+    return until
+
+
+async def unhide(db: AsyncSession, user_id: int, card: IssueCard) -> None:
+    """Undo a dismiss or snooze."""
+    await db.execute(
+        delete(HiddenIssue).where(HiddenIssue.user_id == user_id, HiddenIssue.card_id == card.id)
+    )
 
 
 async def log(

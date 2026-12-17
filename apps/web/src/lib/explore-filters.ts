@@ -1,7 +1,9 @@
 // Explore's filters, kept in the URL so a link reproduces the view. The URL uses the
 // same names as GET /api/v1/issues, so one function builds both.
 
-export type Sort = "fit" | "newest" | "shuffle";
+export type Column = "title" | "repo" | "level" | "time" | "health" | "fit";
+export type Sort = Column | "newest" | "shuffle";
+export type Order = "asc" | "desc";
 
 export type ExploreFilters = {
   q: string;
@@ -15,7 +17,10 @@ export type ExploreFilters = {
   quiet: boolean;
   noProposal: boolean;
   sort: Sort;
+  // Empty: the column's usual direction.
+  order: Order | "";
   seed: string;
+  view: "list" | "table";
 };
 
 export const LEVELS: [string, string][] = [
@@ -42,7 +47,9 @@ export const FRESH: [string, string][] = [
   ["30", "This month"],
   ["90", "Last 3 months"],
 ];
-const SORTS: Sort[] = ["fit", "newest", "shuffle"];
+const SORTS: Sort[] = ["fit", "newest", "shuffle", "title", "repo", "level", "time", "health"];
+// These start with the highest first, as the API does; the rest start A to Z or easiest first.
+const HIGH_FIRST = new Set<Sort>(["fit", "newest", "health"]);
 
 export const NO_FILTERS: ExploreFilters = {
   q: "",
@@ -56,7 +63,9 @@ export const NO_FILTERS: ExploreFilters = {
   quiet: false,
   noProposal: false,
   sort: "fit",
+  order: "",
   seed: "",
+  view: "list",
 };
 
 const known = (choices: [string, string][]) => new Set(choices.map(([key]) => key));
@@ -81,7 +90,9 @@ export function readFilters(params: URLSearchParams): ExploreFilters {
     quiet: params.get("quiet") === "1",
     noProposal: params.get("no_proposal") === "1",
     sort: SORTS.includes(sort) ? sort : "fit",
+    order: params.get("order") === "asc" || params.get("order") === "desc" ? (params.get("order") as Order) : "",
     seed: (params.get("seed") ?? "").slice(0, 40),
+    view: params.get("view") === "table" ? "table" : "list",
   };
 }
 
@@ -99,8 +110,33 @@ export function filterParams(f: ExploreFilters): URLSearchParams {
   if (f.quiet) params.set("quiet", "1");
   if (f.noProposal) params.set("no_proposal", "1");
   if (f.sort !== "fit") params.set("sort", f.sort);
+  if (f.order && f.sort !== "shuffle" && f.order !== usualOrder(f.sort)) params.set("order", f.order);
   if (f.sort === "shuffle" && f.seed) params.set("seed", f.seed);
+  if (f.view === "table") params.set("view", "table");
   return params;
+}
+
+/** The query for GET /api/v1/issues: the URL's, without what only the page uses. */
+export function apiParams(f: ExploreFilters): URLSearchParams {
+  const params = filterParams(f);
+  params.delete("view");
+  return params;
+}
+
+function usualOrder(sort: Sort): Order {
+  return HIGH_FIRST.has(sort) ? "desc" : "asc";
+}
+
+/** Which way the list is sorted now, or null when shuffled. */
+export function direction(f: ExploreFilters): Order | null {
+  if (f.sort === "shuffle") return null;
+  return f.order || usualOrder(f.sort);
+}
+
+/** A click on a column header: sort by it, or flip it if it is already the sort. */
+export function sortBy(f: ExploreFilters, column: Column): ExploreFilters {
+  if (f.sort !== column) return { ...f, sort: column, order: "" };
+  return { ...f, order: direction(f) === "asc" ? "desc" : "asc" };
 }
 
 /** How many filters narrow the list (search and order not counted). */

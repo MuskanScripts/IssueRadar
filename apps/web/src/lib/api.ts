@@ -280,6 +280,20 @@ export async function sendJson<T>(
   return (await resp.json()) as T;
 }
 
+/** An issue one user dismissed (until null) or snoozed (until a time). */
+export type Hidden = { repo: string; number: number; action: "dismiss" | "snooze"; until: string | null };
+
+export function hideIssue(issue: { repo: string; number: number }, action: Hidden["action"]) {
+  return sendJson<Hidden>("/api/v1/me/hidden", `${action} this issue`, {
+    json: { repo: issue.repo, number: issue.number, action },
+  });
+}
+
+export async function unhideIssue(issue: { repo: string; number: number }) {
+  const resp = await send(`/api/v1/me/hidden/${issue.repo}/${issue.number}`, { method: "DELETE" });
+  if (!resp.ok) throw new Error(await problem(resp, "Could not undo"));
+}
+
 export const issuePath = (issue: { repo: string; number: number }) =>
   `/issues/${issue.repo}/${issue.number}`;
 

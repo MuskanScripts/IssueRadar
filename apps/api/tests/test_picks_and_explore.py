@@ -5,11 +5,17 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session as OrmSession
 
 from conftest import FakeGitHub, FakeJobs, add_card, csrf, sign_in
-from firstpr_platform.db import FeatureInterest, IssueCard, RecommendationEvent, Reservation
+from firstpr_platform.db import (
+    FeatureInterest,
+    HiddenIssue,
+    IssueCard,
+    RecommendationEvent,
+    Reservation,
+)
 
 PYTHON_STRONG = {
     "level": "beginner",
@@ -533,3 +539,127 @@ def test_explore_filters_or_within_a_group_and_across_groups(
     # Every filter at once still narrows, never widens.
     assert filtered(client, level="beginner", kind="ci", quiet=True, q="pip") == ({6}, 1)
     assert filtered(client, level="pro", quiet=True) == (set(), 0)
+
+
+# ------------------------------------------------------------ table sort, dismiss, snooze
+
+
+def ordered(client: TestClient, **params: object) -> list[int]:
+    body = client.get("/api/v1/issues", params={"limit": 50, **params}).json()
+    return [i["number"] for i in body["items"]]
+
+
+def test_explore_sorts_by_each_table_column_both_ways(
+    client: TestClient, sync_db: OrmSession
+) -> None:
+    explore_with_filter_cards(client, sync_db)
+    # Titles A to Z: Add, Cache, Crash, Fix, Plugin, Split.
+    assert ordered(client, sort="title") == [2, 6, 3, 1, 4, 5]
+    assert ordered(client, sort="title", order="desc") == [5, 4, 1, 3, 6, 2]
+    # Repos: click before flask; ties go by when FirstPR first saw the issue.
+    assert ordered(client, sort="repo") == [2, 4, 6, 1, 3, 5]
+    # Level: easiest first, then flipped.
+    levels = ordered(client, sort="level")
+    assert levels[:3] == [1, 2, 6] and levels[-1] == 4
+    assert ordered(client, sort="level", order="desc")[0] == 4
+    # Time: shortest first.
+    assert ordered(client, sort="time")[:2] == [1, 6] and ordered(client, sort="time")[-1] == 4
+    # Health: healthiest first by default, flipped on the second click.
+    assert ordered(client, sort="health") == [1, 6, 2, 5, 3, 4]
+    assert ordered(client, sort="health", order="asc") == [4, 3, 5, 2, 6, 1]
+    # Fit: best first, and the flip is its exact reverse.
+    fits = ordered(client, sort="fit")
+    assert ordered(client, sort="fit", order="asc") == fits[::-1]
+    assert client.get("/api/v1/issues", params={"sort": "stars"}).status_code == 422
+
+
+def test_explore_pages_a_flipped_sort_without_repeats(
+    client: TestClient, sync_db: OrmSession
+) -> None:
+    explore_with_filter_cards(client, sync_db)
+    for sort, order in [("title", "desc"), ("health", "desc"), ("level", "asc")]:
+        seen: list[int] = []
+        cursor = None
+        while True:
+            params = {
+                "sort": sort,
+                "order": order,
+                "limit": 4,
+                **({"cursor": cursor} if cursor else {}),
+            }
+            body = client.get("/api/v1/issues", params=params).json()
+            seen += [i["number"] for i in body["items"]]
+            cursor = body["next_cursor"]
+            if cursor is None:
+                break
+        assert seen == ordered(client, sort=sort, order=order)
+    # A cursor from one sort is refused by another, not a server error.
+    first = client.get("/api/v1/issues", params={"sort": "title", "limit": 2}).json()
+    mixed = {"sort": "health", "cursor": first["next_cursor"]}
+    assert client.get("/api/v1/issues", params=mixed).status_code == 422
+
+
+def hide(client: TestClient, number: int, action: str) -> dict[str, object]:
+    resp = client.post(
+        "/api/v1/me/hidden",
+        json={"repo": "pallets/flask", "number": number, "action": action},
+        headers=csrf(client),
+    )
+    assert resp.status_code == 200, resp.text
+    body: dict[str, object] = resp.json()
+    return body
+
+
+def test_dismiss_hides_an_issue_from_explore_for_good_and_undo_brings_it_back(
+    client: TestClient, sync_db: OrmSession
+) -> None:
+    explore_with_filter_cards(client, sync_db)
+    assert hide(client, 1, "dismiss")["until"] is None
+    assert filtered(client) == ({2, 3, 4, 5, 6}, 5)
+    # Dismissing twice is fine.
+    hide(client, 1, "dismiss")
+    undo = client.delete("/api/v1/me/hidden/pallets/flask/1", headers=csrf(client))
+    assert undo.status_code == 204
+    assert filtered(client)[1] == 6
+
+
+def test_snooze_hides_an_issue_for_a_week(client: TestClient, sync_db: OrmSession) -> None:
+    explore_with_filter_cards(client, sync_db)
+    until = datetime.fromisoformat(str(hide(client, 3, "snooze")["until"]))
+    assert timedelta(days=6, hours=23) < until - datetime.now(UTC) <= timedelta(days=7)
+    assert 3 not in filtered(client)[0]
+    # A week later it is back.
+    row = sync_db.scalar(select(HiddenIssue))
+    assert row is not None
+    row.until = datetime.now(UTC) - timedelta(minutes=1)
+    sync_db.commit()
+    assert 3 in filtered(client)[0]
+    # A snoozed issue can then be dismissed instead.
+    assert hide(client, 3, "dismiss")["until"] is None
+    assert 3 not in filtered(client)[0]
+    assert sync_db.scalar(select(func.count()).select_from(HiddenIssue)) == 1
+
+
+def test_hidden_issues_never_become_the_daily_pick(client: TestClient, sync_db: OrmSession) -> None:
+    add_card(sync_db, "pallets/flask", 1)
+    sign_in(client)
+    onboard(client)
+    hide(client, 1, "snooze")
+    today = client.get("/api/v1/me/today").json()
+    assert today["pick"] is None
+
+
+def test_hiding_is_per_person_and_needs_a_known_issue(
+    client: TestClient, sync_db: OrmSession, github: FakeGitHub
+) -> None:
+    explore_with_filter_cards(client, sync_db)
+    hide(client, 1, "dismiss")
+    first = as_someone_else(client, github)
+    assert 1 in filtered(client)[0]  # the other person still sees it
+    switch_to(client, first)
+    assert 1 not in filtered(client)[0]
+    missing = {"repo": "pallets/flask", "number": 999, "action": "dismiss"}
+    assert client.post("/api/v1/me/hidden", json=missing, headers=csrf(client)).status_code == 404
+    bad = {"repo": "pallets/flask", "number": 1, "action": "forget"}
+    assert client.post("/api/v1/me/hidden", json=bad, headers=csrf(client)).status_code == 422
+    assert client.post("/api/v1/me/hidden", json={**missing, "number": 1}).status_code == 403

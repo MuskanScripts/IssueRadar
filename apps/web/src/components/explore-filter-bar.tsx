@@ -190,11 +190,16 @@ export function ExploreFilterBar({
           <Select
             label="Order"
             value={filters.sort}
-            onChange={(value) => set({ sort: value as Sort })}
+            onChange={(value) => set({ sort: value as Sort, order: "" })}
             choices={[
               ["fit", "Best fit"],
               ["newest", "Recently active"],
               ["shuffle", "Shuffled"],
+              ["title", "Title"],
+              ["repo", "Repository"],
+              ["level", "Level"],
+              ["time", "Time"],
+              ["health", "Repo health"],
             ]}
           />
           <button
@@ -204,6 +209,21 @@ export function ExploreFilterBar({
           >
             Shuffle
           </button>
+          <div role="group" aria-label="Show as" className="flex">
+            {(["list", "table"] as const).map((view) => (
+              <button
+                key={view}
+                type="button"
+                aria-pressed={filters.view === view}
+                onClick={() => set({ view })}
+                className={`min-h-9 border border-line px-3 text-sm font-semibold first:rounded-l-md last:rounded-r-md ${
+                  filters.view === view ? "border-accent bg-accent text-accent-ink" : "bg-bg"
+                }`}
+              >
+                {view === "list" ? "List" : "Table"}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 
@@ -262,7 +282,9 @@ export function ExploreFilterBar({
       {narrowing ? (
         <button
           type="button"
-          onClick={() => onChange({ ...NO_FILTERS, sort: filters.sort, seed: filters.seed })}
+          onClick={() =>
+            onChange({ ...NO_FILTERS, sort: filters.sort, order: filters.order, seed: filters.seed, view: filters.view })
+          }
           className="self-start text-sm text-ink-2 underline"
         >
           Clear filters ({narrowing})

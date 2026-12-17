@@ -8,17 +8,24 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { Suspense, useEffect, useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
 import { ExploreFilterBar } from "@/components/explore-filter-bar";
+import { ExploreTable, KeyHelp, keyOf, rowId } from "@/components/explore-table";
 import { IssueRow, timeAgo } from "@/components/issue-bits";
 import { NewTag, ResultNote, setNewKeys, useNewKeys } from "@/components/result-note";
 import { useNow } from "@/components/use-now";
-import { filterParams, readFilters, type ExploreFilters } from "@/lib/explore-filters";
+import { apiParams, filterParams, readFilters, sortBy, type ExploreFilters } from "@/lib/explore-filters";
 import { clock, diffNote, type NoteContent } from "@/lib/notes";
 import {
   getJson,
+  hideIssue,
+  issuePath,
+  logEvent,
   sendJson,
+  unhideIssue,
   type Changes,
+  type Hidden,
+  type Issue,
   type IssuePage,
   type Options,
   type Profile,
@@ -72,7 +79,7 @@ function Explore() {
     queryFn: () => getJson<Profile>("/api/v1/me/profile", "your profile"),
   });
 
-  const params = filterParams(filters);
+  const params = apiParams(filters);
   const issues = useInfiniteQuery({
     queryKey: ["issues", params.toString()],
     queryFn: ({ pageParam }) => {
@@ -136,6 +143,116 @@ function Explore() {
   const items = issues.data?.pages.flatMap((p) => p.items) ?? [];
   const total = issues.data?.pages[0]?.total;
   const mySkills = [...new Set(profile.data?.skills.map((s) => s.name) ?? [])].sort();
+
+  // ------------------------------------------------ selection, keys, dismiss and snooze
+  const [selected, setSelected] = useState(0);
+  const [keyed, setKeyed] = useState(false);
+  const current = Math.max(0, Math.min(selected, items.length - 1));
+  const [hidden, setHidden] = useState<Hidden | null>(null);
+  const [hiddenTitle, setHiddenTitle] = useState("");
+  const hide = useMutation({
+    mutationFn: ({ issue, action }: { issue: Issue; action: Hidden["action"] }) => hideIssue(issue, action),
+    onSuccess: (result, { issue }) => {
+      setHidden(result);
+      setHiddenTitle(issue.title);
+      // Take it off the list at once; the next page load agrees.
+      queryClient.setQueriesData<{ pages: IssuePage[]; pageParams: unknown[] }>(
+        { queryKey: ["issues"] },
+        (old) =>
+          old && {
+            ...old,
+            pages: old.pages.map((page, i) => ({
+              ...page,
+              items: page.items.filter((it) => keyOf(it) !== keyOf(issue)),
+              total: i === 0 ? Math.max(0, page.total - 1) : page.total,
+            })),
+          },
+      );
+    },
+  });
+  const undo = useMutation({
+    mutationFn: (issue: Hidden) => unhideIssue(issue),
+    onSuccess: () => {
+      setHidden(null);
+      queryClient.invalidateQueries({ queryKey: ["issues"] });
+    },
+  });
+  const hiddenNote: NoteContent | null = hidden
+    ? {
+        title:
+          hidden.action === "dismiss"
+            ? `Dismissed ${hidden.repo} #${hidden.number}`
+            : `Snoozed ${hidden.repo} #${hidden.number} until ${new Date(hidden.until ?? "").toLocaleDateString([], { month: "short", day: "numeric" })}`,
+        details: [
+          hiddenTitle,
+          hidden.action === "dismiss"
+            ? "It will not show up in Explore or your daily picks again."
+            : "It is back in Explore and your daily picks after that.",
+        ],
+      }
+    : null;
+
+  // The keys read the latest list through a ref, so the listener is added once.
+  const latest = useRef({ items, current, keyed, hasNextPage: issues.hasNextPage });
+  useEffect(() => {
+    latest.current = { items, current, keyed, hasNextPage: issues.hasNextPage };
+  });
+  const fetchMore = issues.fetchNextPage;
+  const hideNow = hide.mutate;
+  const pick = (index: number) => {
+    setSelected(index);
+    setKeyed(true);
+  };
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      const target = event.target as HTMLElement | null;
+      // Keys do nothing while typing in a field.
+      if (target?.closest("input, textarea, select, [contenteditable='true']")) return;
+      const { items: list, current: at, keyed: chosen, hasNextPage } = latest.current;
+      if (!list.length) return;
+      const issue = list[at];
+      if (event.key === "j") {
+        if (at >= list.length - 2 && hasNextPage) fetchMore();
+        // The first press picks the first issue.
+        setSelected(chosen ? Math.min(at + 1, list.length - 1) : 0);
+        setKeyed(true);
+      } else if (event.key === "k") {
+        setSelected(Math.max(at - 1, 0));
+        setKeyed(true);
+      } else if (event.key === "o") {
+        logEvent(issue, "explore", "opened");
+        router.push(issuePath(issue));
+      } else if (event.key === "x" || event.key === "s") {
+        hideNow({ issue, action: event.key === "x" ? "dismiss" : "snooze" });
+      } else {
+        return;
+      }
+      event.preventDefault();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [fetchMore, hideNow, router]);
+  const selectedIssue = items[current];
+  useEffect(() => {
+    if (keyed && selectedIssue) document.getElementById(rowId(selectedIssue))?.scrollIntoView({ block: "nearest" });
+  }, [keyed, selectedIssue]);
+  const rowActions = (issue: Issue) => (
+    <div className="flex gap-2">
+      {(["dismiss", "snooze"] as const).map((action) => (
+        <button
+          key={action}
+          type="button"
+          onClick={() => hide.mutate({ issue, action })}
+          disabled={hide.isPending}
+          aria-label={`${action === "dismiss" ? "Dismiss" : "Snooze for a week"}: ${issue.title}`}
+          className="min-h-8 rounded-md border border-line px-2 text-xs font-semibold text-ink-2 hover:text-ink disabled:opacity-50"
+        >
+          {action === "dismiss" ? "Dismiss" : "Snooze"}
+        </button>
+      ))}
+    </div>
+  );
 
   return (
     <main className="flex flex-col gap-5">
@@ -207,16 +324,50 @@ function Explore() {
           Nothing matches. Try fewer filters, or Refresh to check GitHub.
         </p>
       ) : null}
-      <ul className="flex flex-col gap-3">
-        {items.map((issue) => (
-          <IssueRow
-            key={`${issue.repo}#${issue.number}`}
-            issue={issue}
-            surface="explore"
-            badge={newKeys.keys.has(`${issue.repo}#${issue.number}`) ? <NewTag /> : null}
-          />
-        ))}
-      </ul>
+      {hide.error ? <p className="text-sm text-warn">{hide.error.message}</p> : null}
+      {undo.error ? <p className="text-sm text-warn">{undo.error.message}</p> : null}
+      <ResultNote note={hiddenNote}>
+        {hidden ? (
+          <button
+            type="button"
+            onClick={() => undo.mutate(hidden)}
+            disabled={undo.isPending}
+            className="font-semibold text-accent underline"
+          >
+            Undo
+          </button>
+        ) : null}
+      </ResultNote>
+      <p className="sr-only" role="status" aria-live="polite">
+        {keyed && selectedIssue ? `Selected ${current + 1} of ${items.length}: ${selectedIssue.title}` : ""}
+      </p>
+
+      {filters.view === "table" && items.length ? (
+        <ExploreTable
+          items={items}
+          filters={filters}
+          onSort={(column) => setFilters(sortBy(filters, column))}
+          selected={keyed ? current : -1}
+          onSelect={pick}
+          fresh={newKeys.keys}
+          actions={rowActions}
+        />
+      ) : (
+        <ul className="flex flex-col gap-3">
+          {items.map((issue, index) => (
+            <IssueRow
+              key={keyOf(issue)}
+              id={rowId(issue)}
+              issue={issue}
+              surface="explore"
+              selected={keyed && index === current}
+              onFocus={() => pick(index)}
+              badge={newKeys.keys.has(keyOf(issue)) ? <NewTag /> : null}
+              actions={rowActions(issue)}
+            />
+          ))}
+        </ul>
+      )}
       {issues.hasNextPage ? (
         <button
           type="button"
@@ -227,6 +378,7 @@ function Explore() {
           {issues.isFetchingNextPage ? "Loading" : "Load more"}
         </button>
       ) : null}
+      {items.length ? <KeyHelp /> : null}
     </main>
   );
 }

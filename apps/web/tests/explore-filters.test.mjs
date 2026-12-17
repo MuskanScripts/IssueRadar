@@ -1,7 +1,16 @@
 // Explore keeps its filters in the URL: a link must reproduce the same view.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { NO_FILTERS, activeCount, filterParams, readFilters, toggle } from "../src/lib/explore-filters.ts";
+import {
+  NO_FILTERS,
+  activeCount,
+  apiParams,
+  direction,
+  filterParams,
+  readFilters,
+  sortBy,
+  toggle,
+} from "../src/lib/explore-filters.ts";
 
 test("no filters make an empty query", () => {
   assert.equal(filterParams(NO_FILTERS).toString(), "");
@@ -21,13 +30,15 @@ test("every filter survives a trip through the URL", () => {
     quiet: true,
     noProposal: true,
     sort: "shuffle",
+    order: "",
     seed: "abc",
+    view: "table",
   };
   const query = filterParams(f).toString();
   assert.equal(
     query,
     "q=parser&level=beginner&level=pro&time=half_a_day&kind=docs&kind=ci&language=Python" +
-      "&fresh=30&min_health=60&quiet=1&no_proposal=1&sort=shuffle&seed=abc",
+      "&fresh=30&min_health=60&quiet=1&no_proposal=1&sort=shuffle&seed=abc&view=table",
   );
   assert.deepEqual(readFilters(new URLSearchParams(query)), f);
   assert.equal(activeCount(f), 10);
@@ -45,4 +56,24 @@ test("unknown or out-of-range values from an old link are dropped", () => {
 test("a chip toggles in and out of its group", () => {
   assert.deepEqual(toggle(["docs"], "ci"), ["docs", "ci"]);
   assert.deepEqual(toggle(["docs", "ci"], "docs"), ["ci"]);
+});
+
+test("a header click sorts by that column, and a second click flips it", () => {
+  const byTitle = sortBy(NO_FILTERS, "title");
+  assert.equal(direction(byTitle), "asc");
+  assert.equal(filterParams(byTitle).toString(), "sort=title");
+  const flipped = sortBy(byTitle, "title");
+  assert.equal(direction(flipped), "desc");
+  assert.equal(filterParams(flipped).toString(), "sort=title&order=desc");
+  assert.equal(direction(sortBy(flipped, "title")), "asc");
+  // Health and fit start highest first; another column starts fresh.
+  assert.equal(direction(sortBy(flipped, "health")), "desc");
+  assert.equal(direction(sortBy(NO_FILTERS, "fit")), "asc"); // fit is already the sort: flip
+  assert.deepEqual(readFilters(new URLSearchParams("sort=title&order=desc")), flipped);
+});
+
+test("the table view stays in the page address but is not sent to the API", () => {
+  const f = { ...NO_FILTERS, view: "table", level: ["pro"] };
+  assert.equal(filterParams(f).toString(), "level=pro&view=table");
+  assert.equal(apiParams(f).toString(), "level=pro");
 });

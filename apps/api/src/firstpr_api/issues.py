@@ -1,4 +1,4 @@
-"""Today's pick, Explore, the issue page, Refresh, and logging what people do.
+"""Today's pick, Explore, the issue page, Refresh, dismiss and snooze, and logging what people do.
 
 Everything here reads the issue cards the worker writes after each sync, and
 works out fit for the signed-in user on top of them (firstpr_platform.picks).
@@ -13,7 +13,7 @@ from typing import Any, Literal
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from redis.asyncio import Redis
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -46,6 +46,12 @@ QUIET_COMMENTS = 3
 Level = Literal["beginner", "intermediate", "pro"]
 Time = Literal["under_an_hour", "half_a_day", "a_weekend", "a_week_or_more"]
 Kind = Literal["docs", "tests", "bug", "feature", "refactor", "ci"]
+# Fit, recently active and shuffle, plus a sort for each table column.
+Sort = Literal["fit", "newest", "shuffle", "title", "repo", "level", "time", "health"]
+# These start with the highest first; the rest start A to Z, or easiest and shortest first.
+HIGH_FIRST = {"fit", "newest", "health"}
+LEVEL_ORDER = {"beginner": 0, "intermediate": 1, "pro": 2}
+TIME_ORDER = {"under_an_hour": 0, "half_a_day": 1, "a_weekend": 2, "a_week_or_more": 3}
 
 
 class IssueOut(BaseModel):
@@ -124,6 +130,21 @@ class Changes(BaseModel):
     data_updated_at: datetime | None
     # Against what the user could see when they pressed Refresh; None without a snapshot.
     diff: snapshots.DiffOut | None = None
+
+
+class HideIn(BaseModel):
+    repo: str = Field(max_length=200)
+    number: int = Field(ge=1)
+    # dismiss: for good. snooze: for a week.
+    action: Literal["dismiss", "snooze"]
+
+
+class Hidden(BaseModel):
+    repo: str
+    number: int
+    action: Literal["dismiss", "snooze"]
+    # When a snoozed issue comes back; None when dismissed.
+    until: datetime | None
 
 
 class EventIn(BaseModel):
@@ -266,7 +287,9 @@ async def explore(
     quiet: bool = False,
     # Hide issues whose maintainers want a proposal first.
     no_proposal: bool = False,
-    sort: Literal["fit", "newest", "shuffle"] = "fit",
+    sort: Sort = "fit",
+    # Leave out for the column's usual direction; shuffle has none.
+    order: Literal["asc", "desc"] | None = None,
     seed: str | None = Query(default=None, max_length=40),
     cursor: str | None = None,
     limit: int = Query(default=PAGE_SIZE, ge=1, le=50),
@@ -305,20 +328,42 @@ async def explore(
     ]
     seed = seed or "default"
 
+    down = sort != "shuffle" and (order or ("desc" if sort in HIGH_FIRST else "asc")) == "desc"
+
     def key(pair: tuple[IssueCard, picks.Fit]) -> list[Any]:
         card, result = pair
+        value: Any = result.score
         if sort == "newest":
-            stamp = card.updated_at.timestamp() if card.updated_at else 0.0
-            return [-stamp, card.id]
-        if sort == "shuffle":
-            return [picks.shuffle_key(seed, card.id), card.id]
-        return [-result.score, card.id]
+            value = card.updated_at.timestamp() if card.updated_at else 0.0
+        elif sort == "shuffle":
+            value = picks.shuffle_key(seed, card.id)
+        elif sort == "title":
+            value = card.title.lower()
+        elif sort == "repo":
+            value = card.repo_full_name.lower()
+        elif sort == "level":
+            value = LEVEL_ORDER.get(card.tier, len(LEVEL_ORDER))
+        elif sort == "time":
+            value = TIME_ORDER.get(card.time_bucket, len(TIME_ORDER))
+        elif sort == "health":
+            value = card.health if card.health is not None else -1
+        return [value, card.id]
 
-    kept.sort(key=key)
+    kept.sort(key=key, reverse=down)
     start = 0
     if cursor:
         after = _decode(cursor)
-        start = next((i for i, pair in enumerate(kept) if key(pair) > after), len(kept))
+        try:
+            start = next(
+                (
+                    i
+                    for i, pair in enumerate(kept)
+                    if (key(pair) < after if down else key(pair) > after)
+                ),
+                len(kept),
+            )
+        except TypeError:  # a cursor from another sort
+            raise HTTPException(422, "Bad cursor") from None
     page = kept[start : start + limit]
     more = start + limit < len(kept)
     return Page(
@@ -542,6 +587,48 @@ async def issue_page(
         held_until=hold.expires_at if held_by_you and hold else None,
         live=live,
     )
+
+
+async def _card_at(db: AsyncSession, repo: str, number: int) -> IssueCard:
+    card = await db.scalar(
+        select(IssueCard).where(
+            func.lower(IssueCard.repo_full_name) == repo.lower(), IssueCard.number == number
+        )
+    )
+    if card is None:
+        raise HTTPException(404, "FirstPR does not know this issue")
+    return card
+
+
+@router.post("/me/hidden", response_model=Hidden, dependencies=[Depends(require_csrf)])
+async def hide_issue(
+    body: HideIn,
+    user: User = Depends(current_user),  # noqa: B008
+    db: AsyncSession = Depends(get_db),  # noqa: B008
+) -> Hidden:
+    """Dismiss an issue, or snooze it for a week: it leaves Explore and your daily picks."""
+    card = await _card_at(db, body.repo, body.number)
+    until = await picks.hide(db, user.id, card, utcnow(), snooze=body.action == "snooze")
+    await db.commit()
+    return Hidden(repo=card.repo_full_name, number=card.number, action=body.action, until=until)
+
+
+@router.delete(
+    "/me/hidden/{owner}/{name}/{number}",
+    status_code=204,
+    dependencies=[Depends(require_csrf)],
+)
+async def unhide_issue(
+    owner: str,
+    name: str,
+    number: int,
+    user: User = Depends(current_user),  # noqa: B008
+    db: AsyncSession = Depends(get_db),  # noqa: B008
+) -> None:
+    """Undo a dismiss or snooze."""
+    card = await _card_at(db, f"{owner}/{name}", number)
+    await picks.unhide(db, user.id, card)
+    await db.commit()
 
 
 @router.post("/me/events", status_code=204, dependencies=[Depends(require_csrf)])

@@ -266,6 +266,23 @@ class IssueCard(Base):
 ACTIVE = "active"
 
 
+class HiddenIssue(Base):
+    """An issue one user dismissed (for good) or snoozed (until a date).
+
+    Hidden issues leave that user's Explore list and daily picks; nobody else is affected.
+    """
+
+    __tablename__ = "hidden_issues"
+    __table_args__ = (UniqueConstraint("user_id", "card_id", name="uq_hidden_issues_user_card"),)
+
+    id: Mapped[int] = mapped_column(BigId, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    card_id: Mapped[int] = mapped_column(ForeignKey("issue_cards.id", ondelete="CASCADE"))
+    # None: dismissed for good. A time: snoozed, and back after it.
+    until: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+
 class Reservation(Base):
     """An issue held for one user. At most one active hold per issue, for 48 hours."""
 

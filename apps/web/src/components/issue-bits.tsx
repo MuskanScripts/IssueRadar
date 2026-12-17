@@ -68,13 +68,28 @@ export function IssueRow({
   issue,
   surface,
   badge,
+  id,
+  selected = false,
+  onFocus,
+  actions,
 }: {
   issue: Issue;
   surface: "daily" | "explore";
   badge?: React.ReactNode;
+  id?: string;
+  // Picked with the j and k keys.
+  selected?: boolean;
+  onFocus?: () => void;
+  actions?: React.ReactNode;
 }) {
   return (
-    <li className="flex flex-col gap-2 rounded-lg border border-line bg-surface p-4">
+    <li
+      id={id}
+      aria-current={selected ? "true" : undefined}
+      className={`flex flex-col gap-2 rounded-lg border bg-surface p-4 ${
+        selected ? "border-accent outline-2 outline-accent" : "border-line"
+      }`}
+    >
       <div className="flex flex-wrap items-center gap-2">
         <span className="font-mono text-sm text-ink-2">
           {issue.repo} #{issue.number}
@@ -91,12 +106,14 @@ export function IssueRow({
       <Link
         href={issuePath(issue)}
         onClick={() => logEvent(issue, surface, "opened")}
+        onFocus={onFocus}
         className="text-lg font-semibold hover:underline"
       >
         {issue.title}
       </Link>
       <IssueMeta issue={issue} />
       {issue.why.length ? <p className="text-sm text-ink-2">{issue.why.slice(0, 3).join(" · ")}</p> : null}
+      {actions}
     </li>
   );
 }
