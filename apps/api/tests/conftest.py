@@ -200,7 +200,7 @@ def add_card(
         availability_reasons=["Free: no assignee and no linked pull request"],
         tier=values.pop("tier", "beginner"),
         difficulty_score=20,
-        time_bucket="half_a_day",
+        time_bucket=values.pop("time_bucket", "half_a_day"),
         issue_type=values.pop("issue_type", "bug"),
         difficulty_reasons=["Labelled good first issue"],
         discussion_first=values.pop("discussion_first", False),

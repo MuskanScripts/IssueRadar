@@ -1,10 +1,19 @@
 "use client";
 
-import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import {
+  keepPreviousData,
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { Suspense, useEffect, useState } from "react";
+import { ExploreFilterBar } from "@/components/explore-filter-bar";
 import { IssueRow, timeAgo } from "@/components/issue-bits";
 import { NewTag, ResultNote, setNewKeys, useNewKeys } from "@/components/result-note";
 import { useNow } from "@/components/use-now";
+import { filterParams, readFilters, type ExploreFilters } from "@/lib/explore-filters";
 import { clock, diffNote, type NoteContent } from "@/lib/notes";
 import {
   getJson,
@@ -16,10 +25,6 @@ import {
   type RefreshState,
 } from "@/lib/api";
 
-type Sort = "fit" | "newest" | "shuffle";
-type Filters = { level: string; skill: string; language: string; fresh: string };
-
-const NO_FILTERS: Filters = { level: "", skill: "", language: "", fresh: "" };
 // Stop waiting for a refresh to land after this long; the sync keeps going.
 const REFRESH_WAIT_MS = 3 * 60_000;
 
@@ -35,41 +40,26 @@ function newSeed() {
   return Math.random().toString(36).slice(2, 10);
 }
 
-function Select({
-  label,
-  value,
-  onChange,
-  choices,
-}: {
-  label: string;
-  value: string;
-  onChange: (value: string) => void;
-  choices: [string, string][];
-}) {
+export default function ExplorePage() {
+  // The filters come from the URL, which needs a Suspense boundary.
   return (
-    <label className="flex flex-col gap-1 text-sm">
-      <span className="text-ink-2">{label}</span>
-      <select
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        className="rounded-md border border-line bg-surface px-2 py-1.5"
-      >
-        {choices.map(([key, text]) => (
-          <option key={key} value={key}>
-            {text}
-          </option>
-        ))}
-      </select>
-    </label>
+    <Suspense fallback={<p className="text-ink-2">Loading issues</p>}>
+      <Explore />
+    </Suspense>
   );
 }
 
-export default function ExplorePage() {
+function Explore() {
   const queryClient = useQueryClient();
   const now = useNow(10_000);
-  const [filters, setFilters] = useState<Filters>(NO_FILTERS);
-  const [sort, setSort] = useState<Sort>("fit");
-  const [seed, setSeed] = useState(newSeed);
+  const router = useRouter();
+  const pathname = usePathname();
+  const query = useSearchParams();
+  const filters = readFilters(new URLSearchParams(query.toString()));
+  const setFilters = (next: ExploreFilters) => {
+    const search = filterParams(next).toString();
+    router.replace(search ? `${pathname}?${search}` : pathname, { scroll: false });
+  };
   const [since, setSince] = useState<string | null>(null);
 
   const options = useQuery({
@@ -82,8 +72,7 @@ export default function ExplorePage() {
     queryFn: () => getJson<Profile>("/api/v1/me/profile", "your profile"),
   });
 
-  const params = new URLSearchParams({ sort, seed });
-  for (const [key, value] of Object.entries(filters)) if (value) params.set(key, value);
+  const params = filterParams(filters);
   const issues = useInfiniteQuery({
     queryKey: ["issues", params.toString()],
     queryFn: ({ pageParam }) => {
@@ -93,6 +82,8 @@ export default function ExplorePage() {
     },
     initialPageParam: "",
     getNextPageParam: (last) => last.next_cursor ?? undefined,
+    // Keep the old list and count on screen while the new filters load.
+    placeholderData: keepPreviousData,
   });
 
   const waiting = since !== null && now - new Date(since).getTime() < REFRESH_WAIT_MS;
@@ -144,7 +135,6 @@ export default function ExplorePage() {
   const coolingDown = nextAllowed != null && new Date(nextAllowed).getTime() > now;
   const items = issues.data?.pages.flatMap((p) => p.items) ?? [];
   const total = issues.data?.pages[0]?.total;
-  const set = (key: keyof Filters) => (value: string) => setFilters({ ...filters, [key]: value });
   const mySkills = [...new Set(profile.data?.skills.map((s) => s.name) ?? [])].sort();
 
   return (
@@ -200,82 +190,18 @@ export default function ExplorePage() {
         </button>
       </ResultNote>
 
-      <div className="flex flex-wrap items-end gap-3 rounded-lg border border-line bg-surface p-3">
-        <Select
-          label="Level"
-          value={filters.level}
-          onChange={set("level")}
-          choices={[
-            ["", "Any level"],
-            ["beginner", "Beginner"],
-            ["intermediate", "Intermediate"],
-            ["pro", "Pro"],
-          ]}
-        />
-        <Select
-          label="Your skills"
-          value={filters.skill}
-          onChange={set("skill")}
-          choices={[["", "Any skill"], ...mySkills.map((s): [string, string] => [s, s])]}
-        />
-        <Select
-          label="Language"
-          value={filters.language}
-          onChange={set("language")}
-          choices={[
-            ["", "Any language"],
-            ...(options.data?.skills.languages ?? []).map((l): [string, string] => [l, l]),
-          ]}
-        />
-        <Select
-          label="Updated"
-          value={filters.fresh}
-          onChange={set("fresh")}
-          choices={[
-            ["", "Any time"],
-            ["7", "This week"],
-            ["30", "This month"],
-            ["90", "Last 3 months"],
-          ]}
-        />
-        <Select
-          label="Order"
-          value={sort}
-          onChange={(value) => setSort(value as Sort)}
-          choices={[
-            ["fit", "Best fit"],
-            ["newest", "Recently active"],
-            ["shuffle", "Shuffled"],
-          ]}
-        />
-        <button
-          type="button"
-          onClick={() => {
-            setSort("shuffle");
-            setSeed(newSeed());
-          }}
-          className="rounded-md border border-line px-3 py-1.5 text-sm font-semibold"
-        >
-          Shuffle
-        </button>
-        {Object.values(filters).some(Boolean) ? (
-          <button
-            type="button"
-            onClick={() => setFilters(NO_FILTERS)}
-            className="text-sm text-ink-2 underline"
-          >
-            Clear filters
-          </button>
-        ) : null}
-      </div>
+      <ExploreFilterBar
+        filters={filters}
+        onChange={setFilters}
+        languages={options.data?.skills.languages ?? []}
+        skills={mySkills}
+        total={total}
+        loading={issues.isPlaceholderData}
+        onShuffle={() => setFilters({ ...filters, sort: "shuffle", seed: newSeed() })}
+      />
 
       {issues.error ? <p className="text-warn">{issues.error.message}</p> : null}
       {issues.isPending ? <p className="text-ink-2">Loading issues</p> : null}
-      {total !== undefined ? (
-        <p className="text-sm text-ink-2">
-          {total} issue{total === 1 ? "" : "s"}
-        </p>
-      ) : null}
       {total === 0 ? (
         <p className="rounded-lg border border-line bg-surface p-5 text-ink-2">
           Nothing matches. Try fewer filters, or Refresh to check GitHub.

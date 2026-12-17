@@ -433,3 +433,103 @@ def test_refresh_diff_when_nothing_changed(client: TestClient, sync_db: OrmSessi
     pressed = client.post("/api/v1/me/refresh", headers=csrf(client)).json()["requested_at"]
     diff = client.get("/api/v1/issues/changes", params={"since": pressed}).json()["diff"]
     assert diff["nothing"] is True and (diff["before"], diff["after"]) == (1, 1)
+
+
+# Explore filters: one card per row, each different in the field a filter looks at.
+FILTER_CARDS = [
+    # number, tier, time_bucket, issue_type, comments, health, discussion_first, title, labels
+    (1, "beginner", "under_an_hour", "docs", 0, 90, False, "Fix a typo in the README", ["docs"]),
+    (2, "beginner", "half_a_day", "tests", 2, 70, False, "Add tests for the CLI", ["testing"]),
+    (3, "intermediate", "a_weekend", "bug", 5, 40, True, "Crash on empty config", ["bug"]),
+    (4, "pro", "a_week_or_more", "feature", 9, 20, True, "Plugin system", ["enhancement"]),
+    (5, "intermediate", "half_a_day", "refactor", 3, 60, False, "Split the parser module", []),
+    (6, "beginner", "under_an_hour", "ci", 1, 85, False, "Cache pip in the CI workflow", ["ci"]),
+]
+
+
+def filtered(client: TestClient, **params: object) -> tuple[set[int], int]:
+    body = client.get("/api/v1/issues", params={"limit": 50, **params}).json()
+    return {i["number"] for i in body["items"]}, body["total"]
+
+
+def explore_with_filter_cards(client: TestClient, sync_db: OrmSession) -> None:
+    for number, tier, time, kind, comments, health, proposal, title, labels in FILTER_CARDS:
+        add_card(
+            sync_db,
+            "pallets/flask" if number % 2 else "pallets/click",
+            number,
+            tier=tier,
+            time_bucket=time,
+            issue_type=kind,
+            comments=comments,
+            health=health,
+            discussion_first=proposal,
+            title=title,
+            labels=labels,
+        )
+    sign_in(client)
+    onboard(client)
+
+
+def test_explore_filters_by_level_chips(client: TestClient, sync_db: OrmSession) -> None:
+    explore_with_filter_cards(client, sync_db)
+    assert filtered(client, level="pro") == ({4}, 1)
+    assert filtered(client, level=["beginner", "pro"]) == ({1, 2, 4, 6}, 4)
+    assert client.get("/api/v1/issues", params={"level": "wizard"}).status_code == 422
+
+
+def test_explore_filters_by_time(client: TestClient, sync_db: OrmSession) -> None:
+    explore_with_filter_cards(client, sync_db)
+    assert filtered(client, time="under_an_hour") == ({1, 6}, 2)
+    assert filtered(client, time=["a_weekend", "a_week_or_more"]) == ({3, 4}, 2)
+
+
+def test_explore_filters_by_kind(client: TestClient, sync_db: OrmSession) -> None:
+    explore_with_filter_cards(client, sync_db)
+    assert filtered(client, kind="docs") == ({1}, 1)
+    assert filtered(client, kind=["tests", "ci"]) == ({2, 6}, 2)
+    assert client.get("/api/v1/issues", params={"kind": "chores"}).status_code == 422
+
+
+def test_explore_searches_titles_repos_and_labels(client: TestClient, sync_db: OrmSession) -> None:
+    explore_with_filter_cards(client, sync_db)
+    assert filtered(client, q="readme") == ({1}, 1)  # title
+    assert filtered(client, q="click") == ({2, 4, 6}, 3)  # repo name
+    assert filtered(client, q="enhancement") == ({4}, 1)  # label
+    assert filtered(client, q="CLICK tests") == ({2}, 1)  # every word, any case
+    assert filtered(client, q="nothing like this") == (set(), 0)
+
+
+def test_explore_filters_by_minimum_health(client: TestClient, sync_db: OrmSession) -> None:
+    explore_with_filter_cards(client, sync_db)
+    assert filtered(client, min_health=80) == ({1, 6}, 2)
+    assert filtered(client, min_health=0)[1] == 6
+    assert client.get("/api/v1/issues", params={"min_health": 101}).status_code == 422
+
+
+def test_explore_less_competition_keeps_three_comments_or_fewer(
+    client: TestClient, sync_db: OrmSession
+) -> None:
+    explore_with_filter_cards(client, sync_db)
+    assert filtered(client, quiet=True) == ({1, 2, 5, 6}, 4)
+
+
+def test_explore_can_hide_issues_that_need_a_proposal(
+    client: TestClient, sync_db: OrmSession
+) -> None:
+    explore_with_filter_cards(client, sync_db)
+    assert filtered(client, no_proposal=True) == ({1, 2, 5, 6}, 4)
+    cards = client.get("/api/v1/issues", params={"limit": 50}).json()["items"]
+    assert {c["number"] for c in cards if c["discussion_first"]} == {3, 4}
+
+
+def test_explore_filters_or_within_a_group_and_across_groups(
+    client: TestClient, sync_db: OrmSession
+) -> None:
+    explore_with_filter_cards(client, sync_db)
+    # Beginner OR intermediate, AND half a day, AND healthy enough.
+    both = filtered(client, level=["beginner", "intermediate"], time="half_a_day", min_health=65)
+    assert both == ({2}, 1)
+    # Every filter at once still narrows, never widens.
+    assert filtered(client, level="beginner", kind="ci", quiet=True, q="pip") == ({6}, 1)
+    assert filtered(client, level="pro", quiet=True) == (set(), 0)

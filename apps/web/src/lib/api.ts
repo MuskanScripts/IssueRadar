@@ -89,6 +89,8 @@ export type Issue = {
   comments: number;
   stars: number;
   health: number | null;
+  // The maintainers want a proposal agreed before any code.
+  discussion_first: boolean;
   updated_at: string | null;
   changed_at: string;
   fit: number | null;
@@ -100,7 +102,6 @@ export type IssueDetail = Issue & {
   repo_description: string | null;
   availability_reasons: string[];
   difficulty_reasons: string[];
-  discussion_first: boolean;
   health_reasons: string[];
   checklist: string[];
   repo_notes: string | null;

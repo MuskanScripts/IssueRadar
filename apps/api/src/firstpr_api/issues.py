@@ -40,6 +40,12 @@ router = APIRouter()
 REFRESH_PREFIX = "firstpr:refresh:"
 LIVE_PREFIX = "firstpr:live:"
 PAGE_SIZE = 20
+# "Less competition": issues with at most this many comments.
+QUIET_COMMENTS = 3
+
+Level = Literal["beginner", "intermediate", "pro"]
+Time = Literal["under_an_hour", "half_a_day", "a_weekend", "a_week_or_more"]
+Kind = Literal["docs", "tests", "bug", "feature", "refactor", "ci"]
 
 
 class IssueOut(BaseModel):
@@ -58,6 +64,8 @@ class IssueOut(BaseModel):
     comments: int
     stars: int
     health: int | None
+    # The maintainers want a proposal agreed before any code.
+    discussion_first: bool
     updated_at: datetime | None
     changed_at: datetime
     fit: int | None
@@ -77,7 +85,6 @@ class IssueDetail(IssueOut):
     repo_description: str | None
     availability_reasons: list[str]
     difficulty_reasons: list[str]
-    discussion_first: bool
     health_reasons: list[str]
     checklist: list[str]
     repo_notes: str | None
@@ -143,6 +150,7 @@ def _out(card: IssueCard, result: picks.Fit | None, held: bool) -> dict[str, Any
         "comments": card.comments,
         "stars": card.stars,
         "health": card.health,
+        "discussion_first": card.discussion_first,
         "updated_at": card.updated_at,
         "changed_at": card.changed_at,
         "fit": result.percent if result else None,
@@ -231,6 +239,12 @@ def _decode(cursor: str) -> list[Any]:
     return value
 
 
+def _text_match(card: IssueCard, words: list[str]) -> bool:
+    """Every word appears in the title, the repo name or a label."""
+    haystack = " ".join([card.title, card.repo_full_name, *card.labels]).lower()
+    return all(word in haystack for word in words)
+
+
 def _skill_match(card: IssueCard, skill: str) -> bool:
     skill = skill.lower()
     names = {*card.languages, *card.frameworks, *card.domains}
@@ -239,10 +253,19 @@ def _skill_match(card: IssueCard, skill: str) -> bool:
 
 @router.get("/issues", response_model=Page)
 async def explore(
-    level: Literal["beginner", "intermediate", "pro"] | None = None,
+    # Chips: several values of one filter match any of them (OR); different filters all apply (AND).
+    level: list[Level] | None = Query(default=None),  # noqa: B008
+    time: list[Time] | None = Query(default=None),  # noqa: B008
+    kind: list[Kind] | None = Query(default=None),  # noqa: B008
+    q: str | None = Query(default=None, max_length=200),
     skill: str | None = None,
     language: str | None = None,
     fresh: int | None = Query(default=None, ge=1, le=365),
+    min_health: int = Query(default=0, ge=0, le=100),
+    # At most QUIET_COMMENTS comments.
+    quiet: bool = False,
+    # Hide issues whose maintainers want a proposal first.
+    no_proposal: bool = False,
     sort: Literal["fit", "newest", "shuffle"] = "fit",
     seed: str | None = Query(default=None, max_length=40),
     cursor: str | None = None,
@@ -265,13 +288,20 @@ async def explore(
         )
     )
     oldest = now - timedelta(days=fresh) if fresh else None
+    words = (q or "").lower().split()
     kept = [
         (card, result)
         for card, result in rows
-        if (level is None or card.tier == level)
+        if (not level or card.tier in level)
+        and (not time or card.time_bucket in time)
+        and (not kind or card.issue_type in kind)
+        and (not words or _text_match(card, words))
         and (skill is None or _skill_match(card, skill))
         and (language is None or (card.language or "").lower() == language.lower())
         and (oldest is None or (card.updated_at is not None and card.updated_at >= oldest))
+        and (not min_health or (card.health or 0) >= min_health)
+        and (not quiet or card.comments <= QUIET_COMMENTS)
+        and (not no_proposal or not card.discussion_first)
     ]
     seed = seed or "default"
 
@@ -505,7 +535,6 @@ async def issue_page(
         repo_description=card.repo_description,
         availability_reasons=list(card.availability_reasons),
         difficulty_reasons=list(card.difficulty_reasons),
-        discussion_first=card.discussion_first,
         health_reasons=list(card.health_reasons),
         checklist=list(card.checklist),
         repo_notes=card.repo_notes,

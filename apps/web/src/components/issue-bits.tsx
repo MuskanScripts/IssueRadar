@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { issuePath, logEvent, type Issue, type Level } from "@/lib/api";
+import { KINDS } from "@/lib/explore-filters";
 
 const DOTS: Record<Level, number> = { beginner: 1, intermediate: 2, pro: 3 };
 const LEVEL_LABEL: Record<Level, string> = {
@@ -44,16 +45,20 @@ export function FitBadge({ fit }: { fit: number | null }) {
   );
 }
 
+const KIND_LABELS: Record<string, string> = Object.fromEntries(KINDS);
+
 export function IssueMeta({ issue }: { issue: Issue }) {
   return (
     <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-ink-2">
       <LevelDots level={issue.tier} />
       <span>{issue.time_label}</span>
+      <span>{KIND_LABELS[issue.issue_type] ?? issue.issue_type}</span>
       {issue.language ? <span>{issue.language}</span> : null}
       <span>
         {issue.comments} comment{issue.comments === 1 ? "" : "s"}
       </span>
       {issue.health !== null ? <span>Repo health {issue.health}</span> : null}
+      {issue.discussion_first ? <span className="font-semibold text-ink">Proposal first</span> : null}
     </div>
   );
 }
