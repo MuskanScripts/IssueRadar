@@ -298,7 +298,10 @@ class SavedView(Base):
 
 
 class Reservation(Base):
-    """An issue held for one user. At most one active hold per issue, for 48 hours."""
+    """An issue held for one user. At most one active hold per issue, for 48 hours.
+
+    A user holds up to three daily picks at once, one per slot.
+    """
 
     __tablename__ = "issue_reservations"
     __table_args__ = (
@@ -318,6 +321,9 @@ class Reservation(Base):
     status: Mapped[str] = mapped_column(String(20), default=ACTIVE)
     # The user's local date the pick belongs to, YYYY-MM-DD.
     day: Mapped[str] = mapped_column(String(10))
+    # Which of the day's picks this is (picks.SLOTS), or "work" for an issue held
+    # because the user started working on it from somewhere else.
+    slot: Mapped[str] = mapped_column(String(20), default="best", server_default="best")
     fit: Mapped[float] = mapped_column(Float)
     reserved_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
     expires_at: Mapped[datetime] = mapped_column(UTCDateTime)

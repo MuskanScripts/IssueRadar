@@ -1,13 +1,14 @@
-"""How well an issue fits one user, and the daily pick held for them.
+"""How well an issue fits one user, and the daily picks held for them.
 
 Fit reuses the engine's own pieces (packages/core): stack matching against the
 user's skills, the tier fit against the level they chose, and the ranking
 weights. The issue's side of it was computed by the worker and stored on the
 issue card, so working out fit is cheap enough to do on every request.
 
-A daily pick is a hold on one issue for 48 hours. At most one active hold
-exists per issue (a unique index), so two people are never sent to the same
-issue at the same time.
+Each day a user gets up to three picks, one per slot: the best match, a quick
+win and a stretch. A pick is a hold on one issue for 48 hours. At most one
+active hold exists per issue (a unique index), so two people are never sent to
+the same issue at the same time.
 """
 
 from __future__ import annotations
@@ -44,6 +45,7 @@ from issueradar.models import Availability, Tier, TimeBucket
 HOLD = timedelta(hours=48)
 # Once someone started working on an issue, it stays theirs this long.
 WORK_HOLD = timedelta(days=30)
+# Swaps a day, for each slot.
 SWAPS_PER_DAY = 3
 # Daily picks prefer repos at least this healthy (maintainers reply and merge).
 PICK_MIN_HEALTH = 60
@@ -53,6 +55,42 @@ RECENT_REPOS = timedelta(days=7)
 PICK_SHORTLIST = 5
 # ...but only among ones about as good as the best (fit within this of it, 0 to 1).
 PICK_CLOSE = 0.08
+# The daily slots, filled in this order.
+BEST = "best"
+QUICK = "quick"
+STRETCH = "stretch"
+SLOTS = (BEST, QUICK, STRETCH)
+SLOT_LABELS = {BEST: "Best match", QUICK: "Quick win", STRETCH: "Stretch"}
+# A hold made by Start working outside the daily picks.
+WORK_SLOT = "work"
+# Why a slot is empty, when nothing good enough fits it.
+EMPTY_SLOT = {
+    BEST: "Nothing at your level fits you today. Try Explore, or come back tomorrow.",
+    QUICK: "No quick win today: nothing under an hour in a healthy repo is free.",
+    STRETCH: "No stretch today: nothing one level up or in a language next to yours is free.",
+}
+QUICK_KINDS = ("docs", "tests")
+# Languages close enough that knowing one makes the other a fair stretch (lower case).
+NEARBY_LANGUAGES: dict[str, tuple[str, ...]] = {
+    "python": ("go", "ruby", "julia"),
+    "javascript": ("typescript",),
+    "typescript": ("javascript", "rust", "go"),
+    "go": ("rust", "python"),
+    "rust": ("go", "c++", "c"),
+    "java": ("kotlin", "scala", "c#"),
+    "kotlin": ("java", "swift"),
+    "scala": ("java", "kotlin"),
+    "c#": ("java", "f#"),
+    "c": ("c++", "rust"),
+    "c++": ("c", "rust"),
+    "ruby": ("python", "elixir"),
+    "elixir": ("erlang", "ruby"),
+    "swift": ("kotlin", "objective-c"),
+    "php": ("javascript", "ruby"),
+    "shell": ("python",),
+}
+# How deep into each slot's own order the day's picks are chosen from.
+SLOT_DEPTH = 10
 SWAPPED = "swapped"
 EXPIRED = "expired"
 OPEN_STATES = (Availability.FREE.value, Availability.LIKELY_FREE.value)
@@ -228,19 +266,28 @@ async def expire_old_holds(db: AsyncSession, now: datetime) -> None:
     )
 
 
-async def active_hold(db: AsyncSession, user_id: int, day: str) -> Reservation | None:
-    held: Reservation | None = await db.scalar(
-        select(Reservation).where(
-            Reservation.user_id == user_id, Reservation.status == ACTIVE, Reservation.day == day
+async def active_holds(db: AsyncSession, user_id: int, day: str) -> dict[str, Reservation]:
+    """The user's daily picks for one local day, by slot."""
+    rows = await db.scalars(
+        select(Reservation)
+        .where(
+            Reservation.user_id == user_id,
+            Reservation.status == ACTIVE,
+            Reservation.day == day,
+            Reservation.slot.in_(SLOTS),
         )
+        .order_by(Reservation.id)
     )
-    return held
+    return {hold.slot: hold for hold in rows}
 
 
-async def swaps_today(db: AsyncSession, user_id: int, day: str) -> int:
+async def swaps_today(db: AsyncSession, user_id: int, day: str, slot: str = BEST) -> int:
     count = await db.scalar(
         select(func.count(Reservation.id)).where(
-            Reservation.user_id == user_id, Reservation.day == day, Reservation.status == SWAPPED
+            Reservation.user_id == user_id,
+            Reservation.day == day,
+            Reservation.status == SWAPPED,
+            Reservation.slot == slot,
         )
     )
     return count or 0
@@ -393,78 +440,206 @@ def pick_order(
     return top + ordered[len(top) :]
 
 
-async def _hold_best(
-    db: AsyncSession, user_id: int, taste: Taste, day: str, now: datetime, action: str
-) -> Reservation | None:
+def known_languages(taste: Taste) -> set[str]:
+    if taste.skills is None:
+        return set()
+    return {name.lower() for name in taste.skills.languages}
+
+
+def _next_door(language: str | None, known: set[str]) -> str | None:
+    """The language the user knows that this one is next to, if it is new to them."""
+    lang = (language or "").lower()
+    if not lang or lang in known:
+        return None
+    return next((k for k in sorted(known) if lang in NEARBY_LANGUAGES.get(k, ())), None)
+
+
+def fits_slot(slot: str, card: IssueCard, taste: Taste) -> bool:
+    """Whether an issue is a good candidate for a slot at all."""
+    step = _order(Tier(card.tier)) - _order(taste.level)
+    if slot == BEST:
+        return step == 0
+    if slot == QUICK:
+        return (
+            card.time_bucket == TimeBucket.UNDER_AN_HOUR.value
+            and (card.tier == Tier.BEGINNER.value or card.issue_type in QUICK_KINDS)
+            and card.health is not None
+            and card.health >= PICK_MIN_HEALTH
+        )
+    if slot == STRETCH:
+        new_language = _next_door(card.language, known_languages(taste)) is not None
+        return step == 1 or (new_language and step in (0, 1))
+    return False
+
+
+def slot_reason(slot: str, card: IssueCard, taste: Taste) -> str:
+    """The first line of "why we picked this": why it is in this slot."""
+    if slot == QUICK:
+        kind = card.issue_type if card.issue_type in QUICK_KINDS else "beginner"
+        return f"Quick win: under an hour, a {kind} issue in a healthy repo"
+    if slot == STRETCH:
+        near = _next_door(card.language, known_languages(taste))
+        if near is not None:
+            return f"Stretch: {card.language} is next to {near}, which you know"
+        return f"Stretch: {Tier(card.tier).label} level, one step up from yours"
+    if slot == BEST:
+        return "Best match for your level and what you know"
+    return "You started working on this"
+
+
+@dataclass
+class _Candidate:
+    # Plain values: a rollback while holding expires the loaded rows.
+    card_id: int
+    repo: str  # lower case
+    number: int
+    result: Fit
+
+
+async def _hold_slots(
+    db: AsyncSession,
+    user_id: int,
+    taste: Taste,
+    day: str,
+    now: datetime,
+    slots: list[str],
+    taken_repos: set[str],
+) -> None:
+    """Hold an issue for each slot that has a good candidate; leave the rest empty.
+
+    One day's picks never come from the same repo twice, so the slots are chosen
+    together (assign_slots): as many filled as possible, then each slot's best candidate.
+    """
     recent = await recent_pick_repos(db, user_id, now)
-    seed = f"{user_id}:{day}:{await swaps_today(db, user_id, day)}"
-    ordered = pick_order(
-        (await ranked(db, user_id, taste, now, fresh_only=True))[:50], recent, seed
-    )
-    # Plain values: a rollback below expires the loaded rows.
-    candidates = [
-        (card.id, card.repo_full_name, card.number, result) for card, result in ordered[:10]
-    ]
-    for card_id, repo, number, result in candidates:
-        db.add(
-            Reservation(
-                user_id=user_id,
-                card_id=card_id,
-                status=ACTIVE,
-                day=day,
-                fit=result.score,
-                reserved_at=now,
-                expires_at=now + HOLD,
+    candidates = await ranked(db, user_id, taste, now, fresh_only=True)
+    lists: dict[str, list[_Candidate]] = {}
+    for slot in slots:
+        seed = f"{user_id}:{day}:{slot}:{await swaps_today(db, user_id, day, slot)}"
+        eligible = [pair for pair in candidates if fits_slot(slot, pair[0], taste)][:50]
+        lists[slot] = [
+            _Candidate(card.id, card.repo_full_name.lower(), card.number, result)
+            for card, result in pick_order(eligible, recent, seed)[:SLOT_DEPTH]
+        ]
+    repos = {card.id: card.repo_full_name for card, _ in candidates}
+    left = list(slots)
+    lost: set[int] = set()  # taken by someone else while we were choosing
+    while left:
+        chosen = assign_slots(left, lists, taken_repos, lost)
+        if not chosen:
+            return
+        for slot, candidate in chosen.items():
+            db.add(
+                Reservation(
+                    user_id=user_id,
+                    card_id=candidate.card_id,
+                    status=ACTIVE,
+                    day=day,
+                    slot=slot,
+                    fit=candidate.result.score,
+                    reserved_at=now,
+                    expires_at=now + HOLD,
+                )
             )
-        )
-        db.add(
-            RecommendationEvent(
-                user_id=user_id,
-                repo_full_name=repo,
-                number=number,
-                surface="daily",
-                action=action,
-                fit=result.score,
-                parts=result.parts,
+            db.add(
+                RecommendationEvent(
+                    user_id=user_id,
+                    repo_full_name=repos[candidate.card_id],
+                    number=candidate.number,
+                    surface="daily",
+                    action="shown",
+                    fit=candidate.result.score,
+                    parts=candidate.result.parts,
+                )
             )
-        )
-        try:
-            await db.commit()
-        except IntegrityError:
-            # Someone else took this issue a moment ago; try the next one.
-            await db.rollback()
-            continue
-        return await active_hold(db, user_id, day)
-    return None
+            try:
+                await db.commit()
+            except IntegrityError:
+                # Someone else took this issue a moment ago: choose again without it.
+                await db.rollback()
+                lost.add(candidate.card_id)
+                break
+            taken_repos.add(candidate.repo)
+            left.remove(slot)
+        else:
+            return
 
 
-async def todays_pick(
+def assign_slots(
+    slots: list[str],
+    lists: dict[str, list[_Candidate]],
+    taken_repos: set[str],
+    lost: set[int] | None = None,
+) -> dict[str, _Candidate]:
+    """The candidate for each slot, from the first SLOT_DEPTH of each slot's order.
+
+    No two from one repo. Fills as many slots as possible; among those, the earliest
+    slot gets its best candidate first (the best match before the quick win).
+    """
+    options = {
+        slot: [
+            (rank, c)
+            for rank, c in enumerate(lists.get(slot, [])[:SLOT_DEPTH])
+            if c.repo not in taken_repos and c.card_id not in (lost or set())
+        ]
+        for slot in slots
+    }
+    best: tuple[tuple[int, ...], dict[str, _Candidate]] = ((0,), {})
+
+    def walk(
+        i: int, repos: set[str], ids: set[int], ranks: list[int], got: dict[str, _Candidate]
+    ) -> None:
+        nonlocal best
+        if i == len(slots):
+            key = (len(got), *(-r for r in ranks))
+            if key > best[0]:
+                best = (key, dict(got))
+            return
+        slot = slots[i]
+        for rank, c in options[slot]:
+            if c.repo in repos or c.card_id in ids:
+                continue
+            got[slot] = c
+            walk(i + 1, repos | {c.repo}, ids | {c.card_id}, [*ranks, rank], got)
+            del got[slot]
+        walk(i + 1, repos, ids, [*ranks, SLOT_DEPTH], got)
+
+    walk(0, set(), set(), [], {})
+    return best[1]
+
+
+async def todays_picks(
     db: AsyncSession, user_id: int, now: datetime | None = None
-) -> Reservation | None:
-    """The user's pick for their local today, making one if there is none yet."""
+) -> dict[str, Reservation | None]:
+    """The user's picks for their local today, by slot, filling any empty slot.
+
+    A slot with no good candidate stays None rather than getting a poor fit.
+    """
     now = now or utcnow()
     taste = await load_taste(db, user_id)
     day = local_day(taste, now).isoformat()
     await expire_old_holds(db, now)
-    held = await active_hold(db, user_id, day)
+    holds = await active_holds(db, user_id, day)
     # A started pick stays, even when the sync now sees the user's own claim on it.
-    if held is not None and (held.started_at or held.card.availability in OPEN_STATES):
-        await db.commit()
-        return held
-    # A new day, or today's pick was claimed or got a PR since: release it and
-    # pick again. That does not count as one of the user's swaps. Issues the
-    # user started working on stay held.
+    keep = [h for h in holds.values() if h.started_at or h.card.availability in OPEN_STATES]
+    # Yesterday's picks, and today's that were claimed or got a PR since, are released.
+    # That does not count as one of the user's swaps. Issues the user started stay held.
     await db.execute(
         update(Reservation)
         .where(
             Reservation.user_id == user_id,
             Reservation.status == ACTIVE,
             Reservation.started_at.is_(None),
+            Reservation.id.not_in([h.id for h in keep]),
         )
         .values(status=EXPIRED, ended_at=now)
     )
     await db.commit()
-    return await _hold_best(db, user_id, taste, day, now, "shown")
+    missing = [slot for slot in SLOTS if slot not in {h.slot for h in keep}]
+    if missing:
+        taken = {h.card.repo_full_name.lower() for h in keep}
+        await _hold_slots(db, user_id, taste, day, now, missing, taken)
+    held = await active_holds(db, user_id, day)
+    return {slot: held.get(slot) for slot in SLOTS}
 
 
 class SwapLimitReached(Exception):
@@ -498,6 +673,7 @@ async def hold_for_work(
             card_id=card.id,
             status=ACTIVE,
             day=local_day(taste, now).isoformat(),
+            slot=WORK_SLOT,
             fit=result.score if result else 0.0,
             reserved_at=now,
             expires_at=now + WORK_HOLD,
@@ -530,15 +706,16 @@ async def release_work(
 
 
 async def show_another(
-    db: AsyncSession, user_id: int, now: datetime | None = None
+    db: AsyncSession, user_id: int, slot: str = BEST, now: datetime | None = None
 ) -> Reservation | None:
-    """Release today's pick and hold the next best one. At most SWAPS_PER_DAY a day."""
+    """Release one slot's pick and hold the next best for it. SWAPS_PER_DAY a day per slot."""
     now = now or utcnow()
     taste = await load_taste(db, user_id)
     day = local_day(taste, now).isoformat()
-    if await swaps_today(db, user_id, day) >= SWAPS_PER_DAY:
+    if await swaps_today(db, user_id, day, slot) >= SWAPS_PER_DAY:
         raise SwapLimitReached
-    held = await active_hold(db, user_id, day)
+    holds = await active_holds(db, user_id, day)
+    held = holds.get(slot)
     if held is not None and held.started_at is not None:
         raise AlreadyStarted
     if held is not None:
@@ -546,4 +723,6 @@ async def show_another(
         held.ended_at = now
         await log(db, user_id, held.card, "daily", "swapped")
         await db.commit()
-    return await _hold_best(db, user_id, taste, day, now, "shown")
+    taken = {h.card.repo_full_name.lower() for s, h in holds.items() if s != slot}
+    await _hold_slots(db, user_id, taste, day, now, [slot], taken)
+    return (await active_holds(db, user_id, day)).get(slot)

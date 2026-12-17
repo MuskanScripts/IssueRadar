@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
@@ -23,6 +24,13 @@ PYTHON_STRONG = {
     "packs": [],
     "timezone": "Europe/Berlin",
 }
+
+
+def best(today: dict[str, Any]) -> dict[str, Any]:
+    """The best-match slot of GET /me/today."""
+    slot: dict[str, Any] = today["picks"][0]
+    assert slot["slot"] == "best"
+    return slot
 
 
 def onboard(client: TestClient, profile: dict[str, object] | None = None) -> None:
@@ -94,7 +102,7 @@ def test_todays_pick_is_the_best_fit_and_stays_the_same(
     sign_in(client)
     onboard(client)
 
-    today = client.get("/api/v1/me/today").json()
+    today = best(client.get("/api/v1/me/today").json())
     pick = today["pick"]
     assert (pick["repo"], pick["number"]) == ("pallets/flask", 3)
     assert pick["held_by_you"] and pick["fit"] > 50
@@ -103,9 +111,9 @@ def test_todays_pick_is_the_best_fit_and_stays_the_same(
     assert timedelta(hours=47) < held_until - datetime.now(UTC) <= timedelta(hours=48)
     assert today["swaps_left"] == 3
 
-    again = client.get("/api/v1/me/today").json()
+    again = best(client.get("/api/v1/me/today").json())
     assert again["pick"]["number"] == 3
-    assert len(sync_db.scalars(select(Reservation)).all()) == 1
+    assert len(sync_db.scalars(select(Reservation)).all()) == 1  # nothing else fits a slot
 
 
 def test_two_people_never_get_the_same_pick(
@@ -115,9 +123,9 @@ def test_two_people_never_get_the_same_pick(
         add_card(sync_db, "pallets/flask", number)
     sign_in(client)
     onboard(client)
-    mine = client.get("/api/v1/me/today").json()["pick"]["number"]
+    mine = best(client.get("/api/v1/me/today").json())["pick"]["number"]
     me = as_someone_else(client, github)
-    theirs = client.get("/api/v1/me/today").json()["pick"]["number"]
+    theirs = best(client.get("/api/v1/me/today").json())["pick"]["number"]
     assert mine != theirs
     switch_to(client, me)
     # Explore hides an issue someone else holds, and shows yours as yours.
@@ -132,11 +140,11 @@ def test_show_me_another_three_times_a_day(client: TestClient, sync_db: OrmSessi
         add_card(sync_db, "pallets/flask", number, comments=number)
     sign_in(client)
     onboard(client)
-    seen = [client.get("/api/v1/me/today").json()["pick"]["number"]]
+    seen = [best(client.get("/api/v1/me/today").json())["pick"]["number"]]
     for left in (2, 1, 0):
         resp = client.post("/api/v1/me/today/another", headers=csrf(client))
         assert resp.status_code == 200
-        body = resp.json()
+        body = best(resp.json())
         assert body["swaps_left"] == left
         seen.append(body["pick"]["number"])
     assert len(set(seen)) == 4  # a swapped issue never comes back
@@ -149,7 +157,7 @@ def test_show_me_another_three_times_a_day(client: TestClient, sync_db: OrmSessi
 def test_no_pick_before_the_first_sync(client: TestClient) -> None:
     sign_in(client)
     onboard(client)
-    body = client.get("/api/v1/me/today").json()
+    body = best(client.get("/api/v1/me/today").json())
     assert body["pick"] is None and "first sync" in body["empty_reason"]
 
 
@@ -158,7 +166,7 @@ def test_picks_come_from_the_chosen_packs(client: TestClient, sync_db: OrmSessio
     add_card(sync_db, "pytest-dev/pytest", 2, health=40)
     sign_in(client)
     onboard(client, {**PYTHON_STRONG, "packs": ["python-tooling"]})
-    assert client.get("/api/v1/me/today").json()["pick"]["repo"] == "pytest-dev/pytest"
+    assert best(client.get("/api/v1/me/today").json())["pick"]["repo"] == "pytest-dev/pytest"
 
 
 def test_explore_filters_and_pages_without_repeats(client: TestClient, sync_db: OrmSession) -> None:
@@ -689,7 +697,7 @@ def test_hidden_issues_never_become_the_daily_pick(client: TestClient, sync_db: 
     sign_in(client)
     onboard(client)
     hide(client, 1, "snooze")
-    today = client.get("/api/v1/me/today").json()
+    today = best(client.get("/api/v1/me/today").json())
     assert today["pick"] is None
 
 
@@ -723,3 +731,32 @@ def test_the_radar_gets_up_to_300_issues_in_one_page_with_their_opened_date(
     # The radar's filters are the list's: the same query without a limit gives the same total.
     assert client.get("/api/v1/issues", params={"level": "beginner"}).json()["total"] == 60
     assert client.get("/api/v1/issues", params={"limit": 301}).status_code == 422
+
+
+def test_today_has_three_slots_and_each_swaps_on_its_own(
+    client: TestClient, sync_db: OrmSession
+) -> None:
+    add_card(sync_db, "pallets/flask", 1)
+    add_card(sync_db, "pallets/click", 2, health=90, time_bucket="under_an_hour", issue_type="docs")
+    add_card(sync_db, "pallets/click", 3, health=90, time_bucket="under_an_hour", issue_type="docs")
+    sign_in(client)
+    onboard(client)
+    today = client.get("/api/v1/me/today").json()
+    slots = {p["slot"]: p for p in today["picks"]}
+    assert [p["slot_label"] for p in today["picks"]] == ["Best match", "Quick win", "Stretch"]
+    assert {slots["best"]["pick"]["repo"], slots["quick"]["pick"]["repo"]} == {
+        "pallets/flask",
+        "pallets/click",
+    }
+    assert slots["quick"]["pick"]["why"][0].startswith("Quick win")
+    # Nothing is one level up, so the stretch slot says so instead of a poor fit.
+    assert (
+        slots["stretch"]["pick"] is None and "No stretch today" in slots["stretch"]["empty_reason"]
+    )
+
+    swap = client.post("/api/v1/me/today/another", json={"slot": "quick"}, headers=csrf(client))
+    after = {p["slot"]: p for p in swap.json()["picks"]}
+    assert after["quick"]["swaps_left"] == 2 and after["best"]["swaps_left"] == 3
+    assert after["best"]["pick"]["number"] == slots["best"]["pick"]["number"]
+    bad = client.post("/api/v1/me/today/another", json={"slot": "work"}, headers=csrf(client))
+    assert bad.status_code == 422

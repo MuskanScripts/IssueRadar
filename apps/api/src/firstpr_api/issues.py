@@ -104,15 +104,31 @@ class IssueDetail(IssueOut):
     live: Live | None
 
 
-class Today(BaseModel):
-    day: str
+Slot = Literal["best", "quick", "stretch"]
+
+
+class PickOut(BaseModel):
+    slot: Slot
+    slot_label: str
+    # None when the slot has no good candidate today.
     pick: IssueOut | None
     held_until: datetime | None
+    # Swaps left today for this slot.
     swaps_left: int
     # True once the user clicked Start working on it.
     started: bool
     # Why there is no pick, in words people understand.
     empty_reason: str | None
+
+
+class Today(BaseModel):
+    day: str
+    # Best match, quick win and stretch, always in that order.
+    picks: list[PickOut]
+
+
+class AnotherIn(BaseModel):
+    slot: Slot = "best"
 
 
 class Page(BaseModel):
@@ -197,34 +213,42 @@ def issue_out(card: IssueCard, result: picks.Fit | None, held: bool = False) -> 
 # ------------------------------------------------------------------ today
 
 
-async def _today(db: AsyncSession, user: User, hold: Reservation | None) -> Today:
+async def _today(db: AsyncSession, user: User, holds: dict[str, Reservation | None]) -> Today:
     now = utcnow()
     taste = await picks.load_taste(db, user.id)
     day = picks.local_day(taste, now).isoformat()
-    swaps_left = max(0, picks.SWAPS_PER_DAY - await picks.swaps_today(db, user.id, day))
-    if hold is None:
-        any_cards = await db.scalar(select(func.count()).select_from(IssueCard))
-        reason = (
-            "Nothing is left that fits you today. Try Explore, or come back tomorrow."
-            if any_cards
-            else "The first sync has not finished yet. Your pick appears once issues are in."
+    any_cards: int | None = None
+    out = []
+    for slot in picks.SLOTS:
+        swaps_left = max(0, picks.SWAPS_PER_DAY - await picks.swaps_today(db, user.id, day, slot))
+        hold = holds.get(slot)
+        pick = None
+        reason = None
+        if hold is None:
+            if any_cards is None:
+                any_cards = await db.scalar(select(func.count()).select_from(IssueCard))
+            reason = (
+                picks.EMPTY_SLOT[slot]
+                if any_cards
+                else "The first sync has not finished yet. Your picks appear once issues are in."
+            )
+        else:
+            result = picks.fit(hold.card, taste, now)
+            pick = issue_out(hold.card, result, held=True)
+            # The slot's own reason first, then why it fits the user.
+            pick.why = [picks.slot_reason(slot, hold.card, taste), *pick.why]
+        out.append(
+            PickOut(
+                slot=slot,
+                slot_label=picks.SLOT_LABELS[slot],
+                pick=pick,
+                held_until=hold.expires_at if hold else None,
+                swaps_left=swaps_left,
+                started=bool(hold and hold.started_at),
+                empty_reason=reason,
+            )
         )
-        return Today(
-            day=day,
-            pick=None,
-            held_until=None,
-            swaps_left=swaps_left,
-            started=False,
-            empty_reason=reason,
-        )
-    return Today(
-        day=day,
-        pick=issue_out(hold.card, picks.fit(hold.card, taste, now), held=True),
-        held_until=hold.expires_at,
-        swaps_left=swaps_left,
-        started=hold.started_at is not None,
-        empty_reason=None,
-    )
+    return Today(day=day, picks=out)
 
 
 @router.get("/me/today", response_model=Today)
@@ -232,25 +256,29 @@ async def today(
     user: User = Depends(current_user),  # noqa: B008
     db: AsyncSession = Depends(get_db),  # noqa: B008
 ) -> Today:
-    return await _today(db, user, await picks.todays_pick(db, user.id))
+    return await _today(db, user, await picks.todays_picks(db, user.id))
 
 
 @router.post("/me/today/another", response_model=Today, dependencies=[Depends(require_csrf)])
 async def another(
+    body: AnotherIn | None = None,
     user: User = Depends(current_user),  # noqa: B008
     db: AsyncSession = Depends(get_db),  # noqa: B008
 ) -> Today:
+    """Swap one slot's pick. Each slot has its own SWAPS_PER_DAY."""
+    slot = (body or AnotherIn()).slot
+    label = picks.SLOT_LABELS[slot].lower()
     try:
-        hold = await picks.show_another(db, user.id)
+        await picks.show_another(db, user.id, slot)
     except picks.SwapLimitReached:
         raise HTTPException(
-            429, f"You can ask for another pick {picks.SWAPS_PER_DAY} times a day."
+            429, f"You can ask for another {label} {picks.SWAPS_PER_DAY} times a day."
         ) from None
     except picks.AlreadyStarted:
         raise HTTPException(
-            409, "You already started working on today's pick. Close it first to swap."
+            409, f"You already started working on today's {label}. Close it first to swap."
         ) from None
-    return await _today(db, user, hold)
+    return await _today(db, user, await picks.todays_picks(db, user.id))
 
 
 # ---------------------------------------------------------------- explore

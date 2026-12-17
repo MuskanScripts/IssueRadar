@@ -19,6 +19,13 @@ from firstpr_platform.github_user import UserGitHub
 REPO = "pallets/flask"
 
 
+def best(today: dict[str, Any]) -> dict[str, Any]:
+    """The best-match slot of GET /me/today."""
+    slot: dict[str, Any] = today["picks"][0]
+    assert slot["slot"] == "best"
+    return slot
+
+
 @pytest.fixture
 def ready(client: TestClient, sync_db: OrmSession, github: FakeGitHub) -> TestClient:
     """Signed in and onboarded, with one free issue on a repo GitHub knows."""
@@ -240,10 +247,10 @@ def test_close_releases_the_issue_and_can_delete_the_codespace(
 
 
 def test_a_started_pick_cannot_be_swapped(ready: TestClient, sync_db: OrmSession) -> None:
-    today = ready.get("/api/v1/me/today").json()
+    today = best(ready.get("/api/v1/me/today").json())
     assert today["pick"]["number"] == 7 and today["started"] is False
     start(ready)
-    assert ready.get("/api/v1/me/today").json()["started"] is True
+    assert best(ready.get("/api/v1/me/today").json())["started"] is True
     swap = ready.post("/api/v1/me/today/another", headers=csrf(ready))
     assert swap.status_code == 409
 

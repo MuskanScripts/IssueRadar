@@ -111,14 +111,21 @@ export type IssueDetail = Issue & {
   live: { checked_at: string; open: boolean; assignees: string[]; comments: number; note: string | null } | null;
 };
 
-export type Today = {
-  day: string;
+export type Slot = "best" | "quick" | "stretch";
+
+/** One of the day's three picks; pick is null when nothing good fits the slot. */
+export type DailyPick = {
+  slot: Slot;
+  slot_label: string;
   pick: Issue | null;
   held_until: string | null;
+  // Swaps left today for this slot.
   swaps_left: number;
   started: boolean;
   empty_reason: string | null;
 };
+
+export type Today = { day: string; picks: DailyPick[] };
 
 export type IssuePage = { items: Issue[]; next_cursor: string | null; total: number; seed: string };
 

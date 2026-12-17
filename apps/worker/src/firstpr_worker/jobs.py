@@ -216,7 +216,7 @@ async def cards_if_empty(ctx: dict[str, Any]) -> bool:
 
 
 async def make_daily_picks(ctx: dict[str, Any]) -> int:
-    """Hold today's pick for everyone active lately whose local day has none yet."""
+    """Fill today's three picks for everyone active lately. Returns how many got any."""
     since = utcnow() - timedelta(days=ctx["settings"].active_days)
     async with ctx["db"]() as db:
         active = select(Session.user_id).where(Session.last_seen_at >= since)
@@ -230,7 +230,8 @@ async def make_daily_picks(ctx: dict[str, Any]) -> int:
     made = 0
     for user_id in ids:
         async with ctx["db"]() as db:
-            if await picks.todays_pick(db, user_id) is not None:
+            today = await picks.todays_picks(db, user_id)
+            if any(hold is not None for hold in today.values()):
                 made += 1
     return made
 
