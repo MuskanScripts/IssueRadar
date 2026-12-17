@@ -29,6 +29,7 @@ from sqlalchemy.orm import Session
 from issueradar.config.settings import Settings
 from issueradar.engine import health as health_engine
 from issueradar.engine import stack as stack_engine
+from issueradar.engine import tooling as tooling_engine
 from issueradar.engine.rules import RepoRules, rules_for
 from issueradar.github.client import GitHubClient
 from issueradar.github.errors import GitHubError, NotFound, QuotaExhausted
@@ -240,6 +241,7 @@ class Enricher:
 
         community: dict[str, Any] = {}
         contributing_text: str | None = None
+        contributing_url: str | None = None
         if not archived:
             try:
                 profile = (await self.client.get(f"/repos/{full_name}/community/profile")).data
@@ -254,13 +256,16 @@ class Enricher:
                     # real data, RESULTS.md), so look in the folder itself.
                     community["issue_template"] = await self._has_issue_forms(full_name)
                 contributing = files.get("contributing") or {}
+                contributing_url = contributing.get("html_url")
                 if contributing.get("url"):
                     contributing_text = await self._file_text(contributing["url"])
             except NotFound:
                 community = {}
         closed = await self._closed_pulls(full_name)
         languages = (await self.client.get(f"/repos/{full_name}/languages")).data or {}
-        frameworks = await self._frameworks(full_name)
+        names, manifests = await self._root_files(full_name)
+        frameworks = self._frameworks(manifests)
+        tools = tooling_engine.detect(names, manifests, contributing_text, contributing_url)
 
         with self.db.sessions.begin() as session:
             repo = session.scalar(select(Repo).where(Repo.full_name == full_name))
@@ -277,6 +282,8 @@ class Enricher:
                 "parts": result.parts,
                 "reasons": [str(r) for r in result.reasons],
                 "facts": result.facts,
+                # How to install and test it, and its guide's rules (engine.tooling).
+                "tooling": tools.to_dict(),
                 "flags": {
                     "cla": result.flags.cla,
                     "dco": result.flags.dco,
@@ -323,18 +330,30 @@ class Enricher:
         )
         return list(page.data or [])
 
-    async def _frameworks(self, full_name: str) -> list[str]:
+    async def _root_files(self, full_name: str) -> tuple[list[str], dict[str, str]]:
+        """The names at the repo's root, and the text of its manifest files."""
         try:
             listing = (await self.client.get(f"/repos/{full_name}/contents")).data or []
         except NotFound:
-            return []
+            return [], {}
         wanted = set(self.settings.stack.manifests)
-        names: set[str] = set()
+        names: list[str] = []
+        texts: dict[str, str] = {}
         for entry in listing:
-            if entry.get("type") == "file" and entry.get("name") in wanted and entry.get("url"):
+            name = entry.get("name")
+            if not name:
+                continue
+            names.append(str(name))
+            if entry.get("type") == "file" and name in wanted and entry.get("url"):
                 text = await self._file_text(entry["url"])
                 if text:
-                    names |= stack_engine.dependency_names(entry["name"], text)
+                    texts[str(name)] = text
+        return names, texts
+
+    def _frameworks(self, manifests: dict[str, str]) -> list[str]:
+        names: set[str] = set()
+        for file_name, text in manifests.items():
+            names |= stack_engine.dependency_names(file_name, text)
         return stack_engine.frameworks_from_dependencies(names, self.settings.stack)
 
     def _store_closed(self, session: Session, repo: Repo, items: list[dict[str, Any]]) -> None:

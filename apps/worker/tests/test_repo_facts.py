@@ -36,7 +36,9 @@ async def test_the_sync_stores_the_facts_on_each_card(
     sync_db.add(CatalogueRepo(full_name="a/one", source="pack"))
     sync_db.commit()
     facts = {"outside_prs_accepted": 3, "outside_prs_decided": 4}
-    ctx["catalogue"].issues["a/one"] = [make_card("a/one", 1, repo_facts=facts)]
+    tools = {"ecosystem": "go", "install": ["go mod download"], "test": ["go test ./..."]}
+    ctx["catalogue"].issues["a/one"] = [make_card("a/one", 1, repo_facts=facts, repo_tooling=tools)]
     await jobs.sync_catalogue(ctx)
     card = sync_db.scalars(select(IssueCard)).one()
     assert cast(dict[str, Any], card.repo_facts) == facts
+    assert cast(dict[str, Any], card.repo_tooling) == tools

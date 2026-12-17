@@ -259,6 +259,8 @@ class IssueCard(Base):
     # Health's numbers: reply_median_days, reply_samples, outside_prs_accepted,
     # outside_prs_decided, pushed_at (ISO). Empty until the repo is enriched.
     repo_facts: Mapped[dict[str, Any] | None] = mapped_column(JSON, default=dict)
+    # How to install and test the repo, and its guide's rules (issueradar engine.tooling).
+    repo_tooling: Mapped[dict[str, Any] | None] = mapped_column(JSON, default=dict)
     checklist: Mapped[list[str]] = mapped_column(JSON, default=list)
     repo_notes: Mapped[str | None] = mapped_column(Text)
     # When the issue last changed in a way people care about (new activity, claimed).

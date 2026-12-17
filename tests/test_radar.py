@@ -61,6 +61,23 @@ async def test_health_and_flags(db: Database, settings: Settings, synced: FakeGi
     assert report.domains == ["agents-and-mcp"]
 
 
+async def test_install_and_test_commands_are_stored(
+    db: Database, settings: Settings, synced: FakeGitHub
+) -> None:
+    from sqlalchemy import select
+
+    from issueradar.storage.models import Repo
+
+    with db.sessions() as session:
+        repo = session.scalar(select(Repo).where(Repo.full_name == REPO))
+        assert repo is not None
+        tools = repo.health["tooling"]
+    assert tools["ecosystem"] == "python"
+    assert tools["install"] == ["python -m pip install -e ."]
+    assert tools["test"] == []  # no sign of pytest, tox or nox: the page says check CONTRIBUTING
+    assert tools["before"] == ["Please sign our CLA before contributing."]
+
+
 async def test_second_sync_rereads_nothing_unchanged(
     db: Database, settings: Settings, synced: FakeGitHub
 ) -> None:

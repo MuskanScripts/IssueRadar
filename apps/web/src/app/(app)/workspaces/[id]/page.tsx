@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { ComingSoon } from "@/components/coming-soon";
+import { WorkSoFar } from "@/components/local-work";
 import {
   ApiError,
   getJson,
@@ -84,30 +85,6 @@ function Steps({ steps }: { steps: WorkspaceStep[] }) {
         );
       })}
     </ol>
-  );
-}
-
-function LocalSteps({ ws }: { ws: Workspace }) {
-  const folder = ws.fork?.split("/")[1] ?? "repo";
-  const lines = [
-    `git clone ${ws.clone_url}`,
-    `cd ${folder}`,
-    `git checkout ${ws.branch}`,
-    "# make your change, then:",
-    "git add -A",
-    `git commit -m "Fix #${ws.number}: <what you changed>"`,
-    "git push",
-  ];
-  return (
-    <div>
-      <h3 className="mb-1 font-semibold">Work on your computer</h3>
-      <p className="mb-2 text-sm text-ink-2">
-        Your fork and branch are ready. Clone it, make the change, and push to the same branch.
-      </p>
-      <pre className="overflow-x-auto rounded-md border border-line bg-bg p-3 text-sm">
-        <code>{lines.join("\n")}</code>
-      </pre>
-    </div>
   );
 }
 
@@ -389,9 +366,9 @@ export default function WorkspacePage() {
         {retry.error ? <p className="mt-2 text-sm text-warn">{retry.error.message}</p> : null}
       </section>
 
-      {ready ? (
+      {ready && ws.codespace?.url && ws.mode === "codespace" ? (
         <section className="flex flex-col gap-4 rounded-lg border border-line bg-surface p-5">
-          {ws.codespace?.url && ws.mode === "codespace" ? (
+          {ws.codespace?.url ? (
             <div className="flex flex-wrap items-center gap-3">
               <a
                 href={ws.codespace.url}
@@ -407,9 +384,10 @@ export default function WorkspacePage() {
               </span>
             </div>
           ) : null}
-          {ws.clone_url ? <LocalSteps ws={ws} /> : null}
         </section>
       ) : null}
+
+      {ready ? <WorkSoFar ws={ws} /> : null}
 
       {ready ? <Finished ws={ws} /> : null}
 

@@ -81,6 +81,8 @@ class Card:
     repo_notes: str | None = None
     # The numbers behind health (engine.health.facts): reply time, outside PRs, last push.
     repo_facts: dict[str, Any] = field(default_factory=dict)
+    # Install and test commands and the guide's rules (engine.tooling).
+    repo_tooling: dict[str, Any] = field(default_factory=dict)
 
 
 def repo_facts(repo: Repo) -> dict[str, Any]:
@@ -279,6 +281,7 @@ class Catalogue:
                             ),
                             repo_notes=report.repo_notes,
                             repo_facts=repo_facts(repo),
+                            repo_tooling=dict((repo.health or {}).get("tooling") or {}),
                         )
                     )
         return out

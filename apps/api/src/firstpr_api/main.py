@@ -19,6 +19,7 @@ from firstpr_api import (
     catalogue,
     health,
     issues,
+    local_work,
     notifications,
     ops,
     preferences,
@@ -118,6 +119,7 @@ def create_app(
     v1.include_router(catalogue.router)
     v1.include_router(setup_form.router)
     v1.include_router(workspaces.router)
+    v1.include_router(local_work.router)
     v1.include_router(notifications.router)
     v1.include_router(progress.router)
     v1.include_router(public.router)
