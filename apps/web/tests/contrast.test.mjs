@@ -66,6 +66,14 @@ for (const [theme, colors] of Object.entries(THEMES)) {
   });
 }
 
+for (const [theme, colors] of Object.entries(THEMES)) {
+  // Radar dots are graphics, so they need 3:1: amber on the radar, and amber against the dark dot it rings.
+  test(`${theme}: radar dots reach 3:1`, () => {
+    assert.ok(ratio(rgb(colors.amber), rgb(colors.surface)) >= 3, "amber on surface");
+    assert.ok(ratio(rgb(colors.amber), rgb(colors["radar-dark"])) >= 3, "amber on the dark dot");
+  });
+}
+
 test("the system dark theme and the picked dark theme are the same colours", () => {
   assert.deepEqual(THEMES["dark (system)"], THEMES.dark);
 });

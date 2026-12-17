@@ -11,6 +11,7 @@ import {
   toggle,
   type ExploreFilters,
   type Sort,
+  VIEWS,
 } from "@/lib/explore-filters";
 
 // Typing and dragging wait this long before the list asks the server again.
@@ -201,7 +202,7 @@ export function ExploreFilterBar({
             ]}
           />
           <div role="group" aria-label="Show as" className="flex">
-            {(["list", "table"] as const).map((view) => (
+            {VIEWS.map(([view, name]) => (
               <button
                 key={view}
                 type="button"
@@ -211,7 +212,7 @@ export function ExploreFilterBar({
                   filters.view === view ? "border-accent bg-accent text-accent-ink" : "bg-bg"
                 }`}
               >
-                {view === "list" ? "List" : "Table"}
+                {name}
               </button>
             ))}
           </div>

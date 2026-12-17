@@ -8,11 +8,12 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { Suspense, useEffect, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { ExploreFilterBar } from "@/components/explore-filter-bar";
 import { ExploreTable, KeyHelp, keyOf, rowId } from "@/components/explore-table";
 import { ListActions } from "@/components/list-actions";
 import { IssueRow } from "@/components/issue-bits";
+import { IssueRadar } from "@/components/issue-radar";
 import { NewTag, ResultNote, useNewKeys } from "@/components/result-note";
 import { SavedViews } from "@/components/saved-views";
 import { apiParams, filterParams, readFilters, sortBy, type ExploreFilters } from "@/lib/explore-filters";
@@ -29,6 +30,23 @@ import {
   type Options,
   type Profile,
 } from "@/lib/api";
+
+// The radar draws up to this many issues at once; the API allows the same.
+const RADAR_LIMIT = 300;
+
+type Pages = { pages: IssuePage[]; pageParams: unknown[] };
+
+/** One issue taken off a cached list, whether it is the paged list or the radar's single page. */
+function without(old: Pages | IssuePage | undefined, gone: Issue): Pages | IssuePage | undefined {
+  const drop = (page: IssuePage, first: boolean): IssuePage => {
+    const items = page.items.filter((it) => keyOf(it) !== keyOf(gone));
+    const removed = items.length < page.items.length;
+    return { ...page, items, total: first && removed ? Math.max(0, page.total - 1) : page.total };
+  };
+  if (!old) return old;
+  if ("pages" in old) return { ...old, pages: old.pages.map((page, i) => drop(page, i === 0)) };
+  return drop(old, true);
+}
 
 function newSeed() {
   return Math.random().toString(36).slice(2, 10);
@@ -76,11 +94,35 @@ function Explore() {
     getNextPageParam: (last) => last.next_cursor ?? undefined,
     // Keep the old list and count on screen while the new filters load.
     placeholderData: keepPreviousData,
+    enabled: filters.view !== "radar",
   });
+  // The radar shows the whole filtered list at once, so it asks for one big page.
+  const radar = useQuery({
+    queryKey: ["issues", "radar", params.toString()],
+    queryFn: () => {
+      const page = new URLSearchParams(params);
+      page.set("limit", String(RADAR_LIMIT));
+      return getJson<IssuePage>(`/api/v1/issues?${page}`, "issues");
+    },
+    placeholderData: keepPreviousData,
+    enabled: filters.view === "radar",
+  });
+  const onRadar = filters.view === "radar";
+  const [radarKey, setRadarKey] = useState<string | null>(null);
+  const [now] = useState(() => new Date());
+  // Stable, so choosing a dot redraws the card and not all the dots.
+  const chooseDot = useCallback((issue: Issue) => {
+    setRadarKey(keyOf(issue));
+    // On a phone the card is below the radar.
+    requestAnimationFrame(() => document.getElementById("radar-card")?.scrollIntoView({ block: "nearest" }));
+  }, []);
 
   const newKeys = useNewKeys("explore");
-  const items = issues.data?.pages.flatMap((p) => p.items) ?? [];
-  const total = issues.data?.pages[0]?.total;
+  const items = (onRadar ? radar.data?.items : issues.data?.pages.flatMap((p) => p.items)) ?? [];
+  const total = onRadar ? radar.data?.total : issues.data?.pages[0]?.total;
+  const loading = onRadar ? radar.isPlaceholderData : issues.isPlaceholderData;
+  const failed = onRadar ? radar.error : issues.error;
+  const radarIssue = onRadar ? items.find((it) => keyOf(it) === radarKey) : undefined;
   const mySkills = [...new Set(profile.data?.skills.map((s) => s.name) ?? [])].sort();
 
   // ------------------------------------------------ selection, keys, dismiss and snooze
@@ -94,19 +136,8 @@ function Explore() {
     onSuccess: (result, { issue }) => {
       setHidden(result);
       setHiddenTitle(issue.title);
-      // Take it off the list at once; the next page load agrees.
-      queryClient.setQueriesData<{ pages: IssuePage[]; pageParams: unknown[] }>(
-        { queryKey: ["issues"] },
-        (old) =>
-          old && {
-            ...old,
-            pages: old.pages.map((page, i) => ({
-              ...page,
-              items: page.items.filter((it) => keyOf(it) !== keyOf(issue)),
-              total: i === 0 ? Math.max(0, page.total - 1) : page.total,
-            })),
-          },
-      );
+      // Take it off the list and the radar at once; the next load agrees.
+      queryClient.setQueriesData<Pages | IssuePage>({ queryKey: ["issues"] }, (old) => without(old, issue));
     },
   });
   const undo = useMutation({
@@ -132,9 +163,9 @@ function Explore() {
     : null;
 
   // The keys read the latest list through a ref, so the listener is added once.
-  const latest = useRef({ items, current, keyed, hasNextPage: issues.hasNextPage });
+  const latest = useRef({ items, current, keyed, hasNextPage: issues.hasNextPage, onRadar });
   useEffect(() => {
-    latest.current = { items, current, keyed, hasNextPage: issues.hasNextPage };
+    latest.current = { items, current, keyed, hasNextPage: issues.hasNextPage, onRadar };
   });
   const fetchMore = issues.fetchNextPage;
   const hideNow = hide.mutate;
@@ -148,8 +179,9 @@ function Explore() {
       const target = event.target as HTMLElement | null;
       // Keys do nothing while typing in a field.
       if (target?.closest("input, textarea, select, [contenteditable='true']")) return;
-      const { items: list, current: at, keyed: chosen, hasNextPage } = latest.current;
-      if (!list.length) return;
+      const { items: list, current: at, keyed: chosen, hasNextPage, onRadar: radarShown } = latest.current;
+      // On the radar, Tab and Enter move between dots instead.
+      if (!list.length || radarShown) return;
       const issue = list[at];
       if (event.key === "j") {
         if (at >= list.length - 2 && hasNextPage) fetchMore();
@@ -206,7 +238,7 @@ function Explore() {
         total={total}
         onShuffle={() => setFilters({ ...filters, sort: "shuffle", seed: newSeed() })}
         shuffling={filters.sort === "shuffle"}
-        settled={!issues.isPlaceholderData}
+        settled={!loading}
       />
 
       <ExploreFilterBar
@@ -215,12 +247,12 @@ function Explore() {
         languages={options.data?.skills.languages ?? []}
         skills={mySkills}
         total={total}
-        loading={issues.isPlaceholderData}
+        loading={loading}
       />
       <SavedViews filters={filters} onOpen={setFilters} total={total} />
 
-      {issues.error ? <p className="text-warn">{issues.error.message}</p> : null}
-      {issues.isPending ? <p className="text-ink-2">Loading issues</p> : null}
+      {failed ? <p className="text-warn">{failed.message}</p> : null}
+      {(onRadar ? radar.isPending : issues.isPending) ? <p className="text-ink-2">Loading issues</p> : null}
       {total === 0 ? (
         <p className="rounded-lg border border-line bg-surface p-5 text-ink-2">
           Nothing matches. Try fewer filters, or Refresh to check GitHub.
@@ -244,7 +276,39 @@ function Explore() {
         {keyed && selectedIssue ? `Selected ${current + 1} of ${items.length}: ${selectedIssue.title}` : ""}
       </p>
 
-      {filters.view === "table" && items.length ? (
+      {onRadar && items.length ? (
+        <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_22rem]">
+          <div className="flex flex-col gap-2">
+            <IssueRadar
+              issues={items}
+              selected={radarKey}
+              onSelect={chooseDot}
+              now={now}
+            />
+            {total !== undefined && total > items.length ? (
+              <p className="text-sm text-ink-2">
+                Showing the first {items.length} of {total} in the current order. Add a filter to see the rest.
+              </p>
+            ) : null}
+          </div>
+          <section id="radar-card" aria-label="Chosen issue" className="lg:sticky lg:top-4">
+            {radarIssue ? (
+              <ul>
+                <IssueRow
+                  issue={radarIssue}
+                  surface="explore"
+                  badge={newKeys.keys.has(keyOf(radarIssue)) ? <NewTag /> : null}
+                  actions={rowActions(radarIssue)}
+                />
+              </ul>
+            ) : (
+              <p className="rounded-lg border border-line bg-surface p-4 text-ink-2">
+                Pick a dot to see the issue here. Tab moves between dots and Enter picks one.
+              </p>
+            )}
+          </section>
+        </div>
+      ) : onRadar ? null : filters.view === "table" && items.length ? (
         <ExploreTable
           items={items}
           filters={filters}
@@ -270,7 +334,7 @@ function Explore() {
           ))}
         </ul>
       )}
-      {issues.hasNextPage ? (
+      {!onRadar && issues.hasNextPage ? (
         <button
           type="button"
           onClick={() => issues.fetchNextPage()}
@@ -280,7 +344,7 @@ function Explore() {
           {issues.isFetchingNextPage ? "Loading" : "Load more"}
         </button>
       ) : null}
-      {items.length ? <KeyHelp /> : null}
+      {items.length && !onRadar ? <KeyHelp /> : null}
     </main>
   );
 }

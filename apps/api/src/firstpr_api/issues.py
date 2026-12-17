@@ -40,6 +40,8 @@ router = APIRouter()
 REFRESH_PREFIX = "firstpr:refresh:"
 LIVE_PREFIX = "firstpr:live:"
 PAGE_SIZE = 20
+# The radar draws the whole filtered list in one go.
+RADAR_LIMIT = 300
 # A Refresh this soon after the last check reuses it instead of asking GitHub again.
 REUSE_SECONDS = 120
 # "Less competition": issues with at most this many comments.
@@ -74,6 +76,7 @@ class IssueOut(BaseModel):
     health: int | None
     # The maintainers want a proposal agreed before any code.
     discussion_first: bool
+    opened_at: datetime | None
     updated_at: datetime | None
     changed_at: datetime
     fit: int | None
@@ -178,6 +181,7 @@ def _out(card: IssueCard, result: picks.Fit | None, held: bool) -> dict[str, Any
         "stars": card.stars,
         "health": card.health,
         "discussion_first": card.discussion_first,
+        "opened_at": card.opened_at,
         "updated_at": card.updated_at,
         "changed_at": card.changed_at,
         "fit": result.percent if result else None,
@@ -298,7 +302,7 @@ async def explore(
     order: Literal["asc", "desc"] | None = None,
     seed: str | None = Query(default=None, max_length=40),
     cursor: str | None = None,
-    limit: int = Query(default=PAGE_SIZE, ge=1, le=50),
+    limit: int = Query(default=PAGE_SIZE, ge=1, le=RADAR_LIMIT),
     user: User = Depends(current_user),  # noqa: B008
     db: AsyncSession = Depends(get_db),  # noqa: B008
 ) -> Page:

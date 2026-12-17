@@ -15,6 +15,9 @@
   --accent-ink: #ffffff;
   --good: #1d7239;
   --warn: #a14e0b;
+  /* Radar dots: amber when free, dark with an amber ring when taken. 3:1 on surface. */
+  --amber: #c46a00;
+  --radar-dark: #1a1630;
   /* Activity calendar: one hue, light to dark. Empty days use the line colour. */
   --heat-1: #dcd7fb;
   --heat-2: #b2a8f5;
@@ -34,6 +37,8 @@
     --accent-ink: #12101f;
     --good: #5fd48a;
     --warn: #f0a35e;
+    --amber: #f5a524;
+    --radar-dark: #0b0912;
     --heat-1: #2a2450;
     --heat-2: #43388f;
     --heat-3: #6a5bd8;
@@ -52,6 +57,8 @@
   --accent-ink: #12101f;
   --good: #5fd48a;
   --warn: #f0a35e;
+  --amber: #f5a524;
+  --radar-dark: #0b0912;
   --heat-1: #2a2450;
   --heat-2: #43388f;
   --heat-3: #6a5bd8;
@@ -81,4 +88,72 @@ body {
 :focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
+}
+
+/* Explore radar (components/issue-radar.tsx). The beam turns once every 6 seconds and each
+   dot's glow is delayed to the moment the beam passes it, so only CSS runs per frame. */
+.radar-beam {
+  transform-box: view-box;
+  transform-origin: 320px 320px;
+  animation: radar-turn 6s linear infinite;
+  pointer-events: none;
+}
+.radar-glow {
+  fill: var(--amber);
+  opacity: 0;
+  pointer-events: none;
+  animation: radar-glow 6s linear infinite;
+}
+.radar-pulse {
+  fill: none;
+  stroke: var(--amber);
+  stroke-width: 2;
+  transform-box: fill-box;
+  transform-origin: center;
+  pointer-events: none;
+  animation: radar-pulse 1.8s ease-out infinite;
+}
+.radar-focus {
+  opacity: 0;
+}
+.radar-dot:focus {
+  outline: none;
+}
+.radar-dot:focus-visible .radar-focus {
+  opacity: 1;
+  stroke: var(--accent);
+}
+@keyframes radar-turn {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@keyframes radar-glow {
+  0% {
+    opacity: 0.55;
+  }
+  14%,
+  100% {
+    opacity: 0;
+  }
+}
+@keyframes radar-pulse {
+  0% {
+    transform: scale(0.8);
+    opacity: 0.9;
+  }
+  100% {
+    transform: scale(1.7);
+    opacity: 0;
+  }
+}
+/* No sweep, glow or pulse. A still ring keeps "opened today" visible. */
+@media (prefers-reduced-motion: reduce) {
+  .radar-beam,
+  .radar-glow {
+    display: none;
+  }
+  .radar-pulse {
+    animation: none;
+  }
 }

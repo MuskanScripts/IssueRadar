@@ -91,6 +91,7 @@ export type Issue = {
   health: number | null;
   // The maintainers want a proposal agreed before any code.
   discussion_first: boolean;
+  opened_at: string | null;
   updated_at: string | null;
   changed_at: string;
   fit: number | null;

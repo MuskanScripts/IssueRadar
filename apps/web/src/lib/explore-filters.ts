@@ -4,6 +4,12 @@
 export type Column = "title" | "repo" | "level" | "time" | "health" | "fit";
 export type Sort = Column | "newest" | "shuffle";
 export type Order = "asc" | "desc";
+export type View = "list" | "table" | "radar";
+export const VIEWS: [View, string][] = [
+  ["list", "List"],
+  ["table", "Table"],
+  ["radar", "Radar"],
+];
 
 export type ExploreFilters = {
   q: string;
@@ -20,7 +26,7 @@ export type ExploreFilters = {
   // Empty: the column's usual direction.
   order: Order | "";
   seed: string;
-  view: "list" | "table";
+  view: View;
 };
 
 export const LEVELS: [string, string][] = [
@@ -92,7 +98,7 @@ export function readFilters(params: URLSearchParams): ExploreFilters {
     sort: SORTS.includes(sort) ? sort : "fit",
     order: params.get("order") === "asc" || params.get("order") === "desc" ? (params.get("order") as Order) : "",
     seed: (params.get("seed") ?? "").slice(0, 40),
-    view: params.get("view") === "table" ? "table" : "list",
+    view: VIEWS.some(([v]) => v === params.get("view")) ? (params.get("view") as View) : "list",
   };
 }
 
@@ -112,7 +118,7 @@ export function filterParams(f: ExploreFilters): URLSearchParams {
   if (f.sort !== "fit") params.set("sort", f.sort);
   if (f.order && f.sort !== "shuffle" && f.order !== usualOrder(f.sort)) params.set("order", f.order);
   if (f.sort === "shuffle" && f.seed) params.set("seed", f.seed);
-  if (f.view === "table") params.set("view", "table");
+  if (f.view !== "list") params.set("view", f.view);
   return params;
 }
 

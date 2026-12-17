@@ -707,3 +707,19 @@ def test_hiding_is_per_person_and_needs_a_known_issue(
     bad = {"repo": "pallets/flask", "number": 1, "action": "forget"}
     assert client.post("/api/v1/me/hidden", json=bad, headers=csrf(client)).status_code == 422
     assert client.post("/api/v1/me/hidden", json={**missing, "number": 1}).status_code == 403
+
+
+def test_the_radar_gets_up_to_300_issues_in_one_page_with_their_opened_date(
+    client: TestClient, sync_db: OrmSession
+) -> None:
+    for number in range(1, 61):
+        add_card(sync_db, "pallets/flask" if number % 2 else "pallets/click", number)
+    sign_in(client)
+    onboard(client)
+    body = client.get("/api/v1/issues", params={"limit": 300, "level": "beginner"}).json()
+    assert body["total"] == 60 and len(body["items"]) == 60
+    assert body["next_cursor"] is None
+    assert all(item["opened_at"] for item in body["items"])
+    # The radar's filters are the list's: the same query without a limit gives the same total.
+    assert client.get("/api/v1/issues", params={"level": "beginner"}).json()["total"] == 60
+    assert client.get("/api/v1/issues", params={"limit": 301}).status_code == 422
