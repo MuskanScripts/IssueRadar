@@ -2,31 +2,34 @@
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
-import { ActivityCalendar } from "@/components/activity-calendar";
 import { ComingSoon } from "@/components/coming-soon";
-import { ProgressStrip } from "@/components/progress-bits";
+import {
+  DigestPreview,
+  RecentPulls,
+  SkillRadarMini,
+  StatCards,
+  TrendingTop,
+  WhatsNew,
+} from "@/components/home-cards";
 import { PickCard } from "@/components/pick-card";
 import { useNow } from "@/components/use-now";
-import { getJson, sendJson, type Progress, type Slot, type Today } from "@/lib/api";
+import { getJson, sendJson, type Slot, type Today } from "@/lib/api";
 import { useMe } from "../auth-gate";
 
+// Home: what to work on today. Every card fetches its own data, so the page fills in
+// as each part arrives and one slow part never blocks the others.
 export default function HomePage() {
   const { data: me } = useMe();
   const queryClient = useQueryClient();
   const now = useNow();
-  const { data, error } = useQuery({
+  const today = useQuery({
     queryKey: ["today"],
     queryFn: () => getJson<Today>("/api/v1/me/today", "today's picks"),
-  });
-  const progress = useQuery({
-    queryKey: ["progress", 17],
-    queryFn: () => getJson<Progress>("/api/v1/me/progress?weeks=17", "your progress"),
-    refetchInterval: 120_000,
   });
   const another = useMutation({
     mutationFn: (slot: Slot) =>
       sendJson<Today>("/api/v1/me/today/another", "find another issue", { json: { slot } }),
-    onSuccess: (today) => queryClient.setQueryData(["today"], today),
+    onSuccess: (next) => queryClient.setQueryData(["today"], next),
   });
 
   return (
@@ -34,47 +37,55 @@ export default function HomePage() {
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="text-3xl font-bold">Hi {me?.name ?? me?.handle}</h1>
-          <p className="text-ink-2">
-            Three issues a day: your best match, a quick win and a stretch, each held for you for 48 hours.
-          </p>
+          <WhatsNew />
         </div>
         <Link href="/onboarding" className="text-sm text-ink-2 underline">
           Change your level and skills
         </Link>
       </div>
 
-      {error ? <p className="text-warn">{error.message}</p> : null}
-      {!data && !error ? <p className="text-ink-2">Finding today&apos;s picks</p> : null}
+      <StatCards />
 
-      {data ? (
-        <div className="grid gap-4 lg:grid-cols-3">
-          {data.picks.map((daily) => (
-            <PickCard
-              key={daily.slot}
-              daily={daily}
-              now={now}
-              onAnother={() => another.mutate(daily.slot)}
-              finding={another.isPending && another.variables === daily.slot}
-              error={another.error && another.variables === daily.slot ? another.error.message : null}
-            />
-          ))}
+      <section aria-labelledby="picks-title" className="flex flex-col gap-3">
+        <div>
+          <h2 id="picks-title" className="text-xl font-semibold">
+            Today&apos;s picks
+          </h2>
+          <p className="text-sm text-ink-2">
+            Your best match, a quick win and a stretch, each held for you for 48 hours.
+          </p>
         </div>
-      ) : null}
+        {today.error ? (
+          <p className="text-warn">
+            {today.error.message}{" "}
+            <button type="button" onClick={() => today.refetch()} className="font-semibold underline">
+              Try again
+            </button>
+          </p>
+        ) : null}
+        {today.isPending ? <p className="text-ink-2">Finding today&apos;s picks</p> : null}
+        {today.data ? (
+          <div className="grid gap-4 lg:grid-cols-3">
+            {today.data.picks.map((daily) => (
+              <PickCard
+                key={daily.slot}
+                daily={daily}
+                now={now}
+                onAnother={() => another.mutate(daily.slot)}
+                finding={another.isPending && another.variables === daily.slot}
+                error={another.error && another.variables === daily.slot ? another.error.message : null}
+              />
+            ))}
+          </div>
+        ) : null}
+      </section>
 
-      {progress.data ? (
-        <>
-          <ProgressStrip data={progress.data} />
-          <section className="rounded-lg border border-line bg-surface p-5">
-            <div className="mb-2 flex items-center justify-between gap-3">
-              <h2 className="font-semibold">Your activity</h2>
-              <Link href="/progress" className="text-sm underline">
-                Full year and badges
-              </Link>
-            </div>
-            <ActivityCalendar days={progress.data.calendar} today={progress.data.today} />
-          </section>
-        </>
-      ) : null}
+      <div className="grid gap-4 lg:grid-cols-2">
+        <TrendingTop />
+        <SkillRadarMini />
+        <RecentPulls />
+        <DigestPreview />
+      </div>
 
       <ComingSoon feature="learned-ranking" title="Picks that learn from you" compact>
         Picks will get better as FirstPR learns which issues you open, skip and finish.

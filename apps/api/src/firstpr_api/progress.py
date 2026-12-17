@@ -78,6 +78,16 @@ class Stats(BaseModel):
     started: int
 
 
+class LevelOut(BaseModel):
+    number: int
+    name: str
+    xp: int
+    # XP where this level starts and where the next one does (None at the top).
+    floor: int
+    next_at: int | None
+    next_name: str | None
+
+
 class ProgressOut(BaseModel):
     today: date
     today_minutes: int
@@ -87,6 +97,7 @@ class ProgressOut(BaseModel):
     badges: list[BadgeOut]
     recent_xp: list[XpOut]
     stats: Stats
+    level: LevelOut
 
 
 class VisibilityIn(BaseModel):
@@ -175,7 +186,16 @@ async def my_progress(
         )
     ).all()
     started = await db.scalar(select(func.count(Workspace.id)).where(Workspace.user_id == user.id))
+    level = progress.level_for(user.xp)
     return ProgressOut(
+        level=LevelOut(
+            number=level.number,
+            name=level.name,
+            xp=user.xp,
+            floor=level.floor,
+            next_at=level.next_at,
+            next_name=level.next_name,
+        ),
         today=today,
         today_minutes=known[today].minutes if today in known else 0,
         goal_minutes=progress.GREEN_MINUTES,

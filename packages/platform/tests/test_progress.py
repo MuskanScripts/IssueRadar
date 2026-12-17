@@ -122,3 +122,19 @@ def test_codespace_time_leaves_out_the_idle_minutes() -> None:
     # A short run that was all idle time adds nothing.
     progress.codespace_tick(ws, "Available", start)
     assert progress.codespace_tick(ws, "Shutdown", start + timedelta(minutes=5)) == (start, 0)
+
+
+def test_levels_follow_total_xp() -> None:
+    start = progress.level_for(0)
+    assert (start.number, start.name, start.next_at, start.next_name) == (
+        1,
+        "Newcomer",
+        100,
+        "Contributor I",
+    )
+    assert progress.level_for(99).name == "Newcomer"
+    assert progress.level_for(100).name == "Contributor I"
+    middle = progress.level_for(1500)
+    assert (middle.name, middle.floor, middle.next_at) == ("Regular", 1000, 2000)
+    top = progress.level_for(10_000)
+    assert (top.name, top.next_at, top.next_name) == ("Maintainer-ready", None, None)

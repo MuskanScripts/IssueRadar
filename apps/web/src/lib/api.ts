@@ -440,6 +440,7 @@ export type Progress = {
   badges: { key: string; name: string; description: string; earned_at: string | null }[];
   recent_xp: { amount: number; note: string; created_at: string }[];
   stats: { xp: number; merged: number; open_prs: number; repos: number; started: number };
+  level: { number: number; name: string; xp: number; floor: number; next_at: number | null; next_name: string | null };
 };
 
 /** A repo the user watches, with what FirstPR found when it synced it. */

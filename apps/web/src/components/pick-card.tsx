@@ -1,9 +1,10 @@
 "use client";
 
-// One of the day's three picks on the home page: best match, quick win or stretch.
+// One of the day's three picks on Home: slot name, repo, title, labels, time, one
+// reason and a button.
 
 import Link from "next/link";
-import { FitBadge, IssueMeta, StateBadge } from "@/components/issue-bits";
+import { FitBadge, StateBadge } from "@/components/issue-bits";
 import { timeLeft } from "@/components/use-now";
 import { issuePath, logEvent, type DailyPick } from "@/lib/api";
 
@@ -25,9 +26,9 @@ export function PickCard({
   if (!pick) {
     return (
       <section aria-labelledby={heading} className="flex flex-col gap-2 rounded-lg border border-line bg-surface p-5">
-        <h2 id={heading} className="text-sm font-semibold uppercase tracking-wide text-ink-2">
+        <h3 id={heading} className="text-sm font-semibold uppercase tracking-wide text-ink-2">
           {label}
-        </h2>
+        </h3>
         <p className="text-ink-2">{daily.empty_reason}</p>
         <Link href="/explore" className="font-semibold text-accent underline">
           Browse issues in Explore
@@ -41,9 +42,9 @@ export function PickCard({
       className="flex flex-col gap-3 rounded-lg border border-accent/40 bg-surface p-5"
     >
       <div className="flex flex-wrap items-center gap-2">
-        <h2 id={heading} className="text-sm font-semibold uppercase tracking-wide text-accent">
+        <h3 id={heading} className="text-sm font-semibold uppercase tracking-wide text-accent">
           {label}
-        </h2>
+        </h3>
         <StateBadge issue={pick} />
         <FitBadge fit={pick.fit} />
       </div>
@@ -66,15 +67,19 @@ export function PickCard({
           </p>
         ) : null}
       </div>
-      <IssueMeta issue={pick} />
-      <div>
-        <h3 className="mb-1 text-sm font-semibold">Why we picked this</h3>
-        <ul className="list-disc space-y-1 pl-5 text-sm text-ink-2">
-          {pick.why.map((line) => (
-            <li key={line}>{line}</li>
-          ))}
-        </ul>
+      <div className="flex flex-wrap gap-1.5 text-xs">
+        <span className="rounded-full bg-accent/10 px-2 py-0.5 font-semibold text-accent">{pick.time_label}</span>
+        {pick.labels.slice(0, 3).map((name) => (
+          <span key={name} className="rounded-full border border-line px-2 py-0.5 text-ink-2">
+            {name}
+          </span>
+        ))}
       </div>
+      {/* The first reason says why it is in this slot; the next says why it fits you. */}
+      <p className="text-sm text-ink-2">
+        <span className="sr-only">Why we picked this: </span>
+        {pick.why[1] ?? pick.why[0]}
+      </p>
       <div className="mt-auto flex flex-wrap items-center gap-2">
         {daily.started ? (
           <Link href="/workspaces" className="rounded-md border border-line px-3 py-2 text-sm font-semibold">

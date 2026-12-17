@@ -35,6 +35,40 @@ GREEN_MINUTES = 15
 XP = {"pr_merged": 100, "pr_approved": 20, "practice_done": 30}
 
 
+# Named levels by total XP: (XP needed, name). Merged work is +100 each.
+LEVELS = (
+    (0, "Newcomer"),
+    (100, "Contributor I"),
+    (300, "Contributor II"),
+    (600, "Contributor III"),
+    (1000, "Regular"),
+    (2000, "Trusted"),
+    (4000, "Maintainer-ready"),
+)
+
+
+@dataclass(frozen=True)
+class Level:
+    number: int  # 1 for the first level
+    name: str
+    floor: int  # XP where this level starts
+    next_at: int | None  # XP for the next level; None at the top
+    next_name: str | None
+
+
+def level_for(xp: int) -> Level:
+    """The level a total XP reaches, and what the next one needs."""
+    index = max(i for i, (need, _) in enumerate(LEVELS) if xp >= need or i == 0)
+    following = LEVELS[index + 1] if index + 1 < len(LEVELS) else None
+    return Level(
+        number=index + 1,
+        name=LEVELS[index][1],
+        floor=LEVELS[index][0],
+        next_at=following[0] if following else None,
+        next_name=following[1] if following else None,
+    )
+
+
 @dataclass(frozen=True)
 class Badge:
     key: str

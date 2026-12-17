@@ -84,6 +84,14 @@ def test_progress_has_the_calendar_streak_and_badges(
     assert body["today_minutes"] == 1 and body["goal_minutes"] == 15
     assert body["streak"]["current"] >= 2
     assert len(body["badges"]) == 6 and all(b["earned_at"] is None for b in body["badges"])
+    assert body["level"] == {
+        "number": 1,
+        "name": "Newcomer",
+        "xp": 0,
+        "floor": 0,
+        "next_at": 100,
+        "next_name": "Contributor I",
+    }
     year = client.get("/api/v1/me/progress", params={"weeks": 53}).json()
     assert len(year["calendar"]) > 52 * 7
     assert client.get("/api/v1/me/progress", params={"weeks": 60}).status_code == 422
