@@ -156,3 +156,22 @@ export function activeCount(f: ExploreFilters): number {
 export function toggle(list: string[], value: string): string[] {
   return list.includes(value) ? list.filter((v) => v !== value) : [...list, value];
 }
+
+/** The filters as a saved view keeps them: each address parameter and its values. */
+export function toQuery(f: ExploreFilters): Record<string, string[]> {
+  const query: Record<string, string[]> = {};
+  for (const [key, value] of filterParams(f)) (query[key] ??= []).push(value);
+  return query;
+}
+
+/** A saved view's query back into filters, through the same checks as a link. */
+export function fromQuery(query: Record<string, string[]>): ExploreFilters {
+  const params = new URLSearchParams();
+  for (const [key, values] of Object.entries(query)) for (const value of values) params.append(key, value);
+  return readFilters(params);
+}
+
+/** True when the page shows exactly what the saved view holds. */
+export function isShowing(f: ExploreFilters, query: Record<string, string[]>): boolean {
+  return filterParams(f).toString() === filterParams(fromQuery(query)).toString();
+}

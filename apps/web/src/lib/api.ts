@@ -206,7 +206,7 @@ function csrfToken(): string {
 /** A write (POST, PUT or DELETE) with the CSRF header every write needs. */
 export async function send(
   path: string,
-  { method = "POST", json }: { method?: "POST" | "PUT" | "DELETE"; json?: unknown } = {},
+  { method = "POST", json }: { method?: "POST" | "PUT" | "PATCH" | "DELETE"; json?: unknown } = {},
 ): Promise<Response> {
   const headers: Record<string, string> = { "X-CSRF-Token": csrfToken() };
   if (json !== undefined) headers["Content-Type"] = "application/json";
@@ -273,7 +273,7 @@ export async function getJson<T>(path: string, what: string): Promise<T> {
 export async function sendJson<T>(
   path: string,
   what: string,
-  options: { method?: "POST" | "PUT" | "DELETE"; json?: unknown } = {},
+  options: { method?: "POST" | "PUT" | "PATCH" | "DELETE"; json?: unknown } = {},
 ): Promise<T> {
   const resp = await send(path, options);
   if (!resp.ok) throw await apiError(resp, `Could not ${what}`);
@@ -292,6 +292,22 @@ export function hideIssue(issue: { repo: string; number: number }, action: Hidde
 export async function unhideIssue(issue: { repo: string; number: number }) {
   const resp = await send(`/api/v1/me/hidden/${issue.repo}/${issue.number}`, { method: "DELETE" });
   if (!resp.ok) throw new Error(await problem(resp, "Could not undo"));
+}
+
+/** Explore filters and sort saved under a name; query is the page address as lists. */
+export type SavedView = { id: number; name: string; query: Record<string, string[]>; created_at: string };
+
+export const getViews = () => getJson<SavedView[]>("/api/v1/me/views", "your saved views");
+
+export const saveView = (name: string, query: Record<string, string[]>) =>
+  sendJson<SavedView>("/api/v1/me/views", "save this view", { json: { name, query } });
+
+export const renameView = (id: number, name: string) =>
+  sendJson<SavedView>(`/api/v1/me/views/${id}`, "rename this view", { method: "PATCH", json: { name } });
+
+export async function deleteView(id: number) {
+  const resp = await send(`/api/v1/me/views/${id}`, { method: "DELETE" });
+  if (!resp.ok) throw new Error(await problem(resp, "Could not delete this view"));
 }
 
 export const issuePath = (issue: { repo: string; number: number }) =>

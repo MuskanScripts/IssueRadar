@@ -7,8 +7,11 @@ import {
   apiParams,
   direction,
   filterParams,
+  fromQuery,
+  isShowing,
   readFilters,
   sortBy,
+  toQuery,
   toggle,
 } from "../src/lib/explore-filters.ts";
 
@@ -76,4 +79,14 @@ test("the table view stays in the page address but is not sent to the API", () =
   const f = { ...NO_FILTERS, view: "table", level: ["pro"] };
   assert.equal(filterParams(f).toString(), "level=pro&view=table");
   assert.equal(apiParams(f).toString(), "level=pro");
+});
+
+test("a saved view keeps the filters and opens them again unchanged", () => {
+  const f = { ...NO_FILTERS, level: ["beginner", "pro"], kind: ["docs"], minHealth: 50, view: "table" };
+  const query = toQuery(f);
+  assert.deepEqual(query, { level: ["beginner", "pro"], kind: ["docs"], min_health: ["50"], view: ["table"] });
+  assert.deepEqual(fromQuery(query), f);
+  assert.ok(isShowing(f, query));
+  assert.ok(!isShowing({ ...f, quiet: true }, query));
+  assert.deepEqual(toQuery(NO_FILTERS), {});
 });

@@ -13,6 +13,7 @@ import { ExploreFilterBar } from "@/components/explore-filter-bar";
 import { ExploreTable, KeyHelp, keyOf, rowId } from "@/components/explore-table";
 import { IssueRow, timeAgo } from "@/components/issue-bits";
 import { NewTag, ResultNote, setNewKeys, useNewKeys } from "@/components/result-note";
+import { SavedViews } from "@/components/saved-views";
 import { useNow } from "@/components/use-now";
 import { apiParams, filterParams, readFilters, sortBy, type ExploreFilters } from "@/lib/explore-filters";
 import { clock, diffNote, type NoteContent } from "@/lib/notes";
@@ -316,6 +317,7 @@ function Explore() {
         loading={issues.isPlaceholderData}
         onShuffle={() => setFilters({ ...filters, sort: "shuffle", seed: newSeed() })}
       />
+      <SavedViews filters={filters} onOpen={setFilters} total={total} />
 
       {issues.error ? <p className="text-warn">{issues.error.message}</p> : null}
       {issues.isPending ? <p className="text-ink-2">Loading issues</p> : null}

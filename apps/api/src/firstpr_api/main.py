@@ -25,6 +25,7 @@ from firstpr_api import (
     progress,
     public,
     search,
+    views,
     watches,
     webhooks,
     workspaces,
@@ -111,6 +112,7 @@ def create_app(
     v1.include_router(preferences.router)
     v1.include_router(issues.router)
     v1.include_router(search.router)
+    v1.include_router(views.router)
     v1.include_router(workspaces.router)
     v1.include_router(notifications.router)
     v1.include_router(progress.router)
