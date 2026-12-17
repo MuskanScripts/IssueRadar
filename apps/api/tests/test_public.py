@@ -426,3 +426,58 @@ def test_visitors_see_the_top_ten_and_signing_in_shows_the_rest(
     member = client.get(url).json()
     assert member["preview"] is False and len(member["repos"]) == 12 and member["total"] == 12
     assert len(client.get("/api/v1/public/trending?tab=fresh").json()["issues"]) == 14
+
+
+def test_trending_tags_repos_that_entered_in_the_last_run(
+    client: TestClient, sync_db: OrmSession
+) -> None:
+    now = datetime.now(UTC)
+    for gid, name in [(1, "a/old-favourite"), (2, "b/newcomer")]:
+        sync_db.add(
+            TrendingRepo(
+                github_id=gid,
+                node_id=f"R_{gid}",
+                full_name=name,
+                stars=1000,
+                forks=10,
+                first_seen_at=now,
+                last_found_at=now,
+                refreshed_at=now,
+            )
+        )
+        sync_db.add(
+            TrendingRank(
+                window="day",
+                language="",
+                rank=gid,
+                github_id=gid,
+                stars_gained=100 // gid,
+                forks_gained=0,
+                score=1 / gid,
+                method="growth",
+                since=now - timedelta(hours=20),
+                computed_at=now,
+            )
+        )
+    sync_db.commit()
+    stored = {
+        "entered": 1,
+        "left": 1,
+        "moved": 0,
+        "first_run": False,
+        "before": 2,
+        "after": 2,
+        "entered_ids": [2],
+        "computed_at": now.isoformat(),
+    }
+    portal = client.portal  # type: ignore[attr-defined]
+    redis = client.app.state.redis  # type: ignore[attr-defined]
+    portal.call(redis.set, public.TRENDING_CHANGE_KEY + "day", json.dumps(stored))
+
+    body = client.get("/api/v1/public/trending/repos?window=day").json()
+    assert [(r["repo"], r["new"]) for r in body["repos"]] == [
+        ("a/old-favourite", False),
+        ("b/newcomer", True),
+    ]
+    change = body["change"]
+    assert (change["before"], change["after"], change["entered"], change["left"]) == (2, 2, 1, 1)

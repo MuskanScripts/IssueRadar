@@ -30,7 +30,7 @@ a visitor's own weights re-order the stored list without recomputing anything.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
@@ -39,7 +39,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from firstpr_platform import preferences, promote
+from firstpr_platform import changes, preferences, promote
 from firstpr_platform.db import (
     CatalogueRepo,
     TrendingDaily,
@@ -432,6 +432,10 @@ class RankChange:
     left: int = 0
     moved: int = 0
     first_run: bool = False
+    # How many repos the list had before and after, and which ones are new (GitHub ids).
+    before: int = 0
+    after: int = 0
+    entered_ids: list[int] = field(default_factory=list)
 
     @property
     def nothing(self) -> bool:
@@ -439,15 +443,20 @@ class RankChange:
 
 
 def rank_change(before: list[int], after: list[int]) -> RankChange:
-    """Compare two rankings (GitHub ids, best first)."""
-    if not before:
-        return RankChange(entered=len(after), first_run=True)
-    old = {gid: i for i, gid in enumerate(before)}
-    new = {gid: i for i, gid in enumerate(after)}
+    """Compare two rankings (GitHub ids, best first). A repo that changed place moved."""
+    diff = changes.compare(
+        {str(gid): str(i) for i, gid in enumerate(before)},
+        {str(gid): str(i) for i, gid in enumerate(after)},
+    )
     return RankChange(
-        entered=len(new.keys() - old.keys()),
-        left=len(old.keys() - new.keys()),
-        moved=sum(1 for gid in new.keys() & old.keys() if new[gid] != old[gid]),
+        entered=diff.added_count,
+        left=diff.removed_count,
+        moved=0 if not before else diff.changed_count,
+        first_run=not before,
+        before=diff.before,
+        after=diff.after,
+        # A first ranking is all new; tagging every row would say nothing.
+        entered_ids=[] if not before else sorted(int(k) for k in diff.added),
     )
 
 

@@ -2,8 +2,10 @@
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useId, useState } from "react";
+import { ResultNote } from "@/components/result-note";
 import { WeightSliders } from "@/components/weight-sliders";
 import { getJson, sendJson, type IssueKind, type Preferences, type PreferencesIn } from "@/lib/api";
+import { clock, plural, type NoteContent } from "@/lib/notes";
 
 const KIND_LABELS: Record<IssueKind, string> = {
   docs: "Documentation",
@@ -59,7 +61,7 @@ function Form({ data }: { data: Preferences }) {
   const queryClient = useQueryClient();
   const healthId = useId();
   const [draft, setDraft] = useState<PreferencesIn>(() => inputOf(data));
-  const [note, setNote] = useState<string | null>(null);
+  const [note, setNote] = useState<NoteContent | null>(null);
 
   const save = useMutation({
     mutationFn: (body: PreferencesIn) =>
@@ -68,10 +70,19 @@ function Form({ data }: { data: Preferences }) {
       const changed = changedSections(inputOf(data), inputOf(fresh));
       queryClient.setQueryData(["preferences"], fresh);
       setDraft(inputOf(fresh));
+      const at = clock(new Date());
       setNote(
         changed.length
-          ? `Saved. Changed: ${changed.join(", ")}. Explore and your next daily pick use them.`
-          : "Nothing changed: these were already saved.",
+          ? {
+              title: `Saved at ${at} · ${plural(changed.length, "change", "changes")}`,
+              details: [
+                ...changed.slice(0, 2).map((label) => `Changed: ${label}`),
+                changed.length > 2
+                  ? `Changed: ${changed.slice(2).join(", ")}`
+                  : "Explore and your next daily pick use them.",
+              ],
+            }
+          : { title: `Saved at ${at} · nothing changed`, details: ["These were already saved."] },
       );
     },
   });
@@ -216,10 +227,8 @@ function Form({ data }: { data: Preferences }) {
         </button>
         {dirty ? <span className="text-sm text-ink-2">Not saved yet</span> : null}
       </div>
-      <div role="status" aria-live="polite" className="text-sm">
-        {save.error ? <p className="text-warn">{save.error.message}</p> : null}
-        {note ? <p>{note}</p> : null}
-      </div>
+      {save.error ? <p className="text-sm text-warn">{save.error.message}</p> : null}
+      <ResultNote note={note} />
     </section>
   );
 }

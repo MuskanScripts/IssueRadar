@@ -126,11 +126,34 @@ export type RefreshState = {
   data_updated_at: string | null;
 };
 
+/** What a refresh changed: keys such as "pallets/flask#12" (at most 50 each; counts exact). */
+export type Diff = {
+  before: number;
+  after: number;
+  added: string[];
+  removed: string[];
+  changed: string[];
+  added_count: number;
+  removed_count: number;
+  changed_count: number;
+  nothing: boolean;
+};
+
 export type Changes = {
   since: string;
   new_activity: number;
   now_taken: number;
   data_updated_at: string | null;
+  // Against what you could see when you pressed Refresh.
+  diff: Diff | null;
+};
+
+export type PullChanges = {
+  requested_at: string | null;
+  // True once GitHub was checked after Check now was pressed.
+  landed: boolean;
+  checked_at: string | null;
+  diff: Diff | null;
 };
 
 export type SyncOverview = {

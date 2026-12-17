@@ -13,6 +13,7 @@ from redis.asyncio import Redis
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from firstpr_api import snapshots
 from firstpr_api.deps import (
     Jobs,
     current_user,
@@ -23,6 +24,7 @@ from firstpr_api.deps import (
     require_csrf,
 )
 from firstpr_api.settings import Settings
+from firstpr_platform import changes as diffs
 from firstpr_platform import notify
 from firstpr_platform.db import Notification, TrackedPull, User, utcnow
 from issueradar.models import PullRequestStatus
@@ -58,6 +60,16 @@ class Pulls(BaseModel):
     items: list[PullOut]
     checked_at: datetime | None
     next_refresh_at: datetime | None
+
+
+class PullChanges(BaseModel):
+    """What the last Check now changed, once the check has run."""
+
+    requested_at: datetime | None
+    # True once GitHub was checked after the button was pressed.
+    landed: bool
+    checked_at: datetime | None
+    diff: snapshots.DiffOut | None
 
 
 class NotificationOut(BaseModel):
@@ -158,8 +170,43 @@ async def refresh_pulls(
     if not await redis.set(key, "1", nx=True, ex=settings.refresh_every_seconds):
         wait = max(1, await redis.ttl(key))
         raise HTTPException(429, f"Checked a moment ago. Try again in {(wait + 59) // 60} min.")
+    rows = await db.scalars(select(TrackedPull).where(TrackedPull.user_id == user.id))
+    await snapshots.save(redis, PULLS_SNAPSHOT, user.id, utcnow(), _fingerprints(rows))
     await jobs.enqueue_job("track_user", user.id, _job_id=f"track-user:{user.id}")
     return await my_pulls(user, db, redis)
+
+
+PULLS_SNAPSHOT = "pulls"
+
+
+def _fingerprints(rows: Any) -> dict[str, str]:
+    """Each pull request as key -> fingerprint: its status and when it last changed."""
+    out: dict[str, str] = {}
+    for r in rows:
+        stamp = r.changed_at.isoformat() if r.changed_at else ""
+        out[f"{r.repo_full_name}#{r.number}"] = f"{r.status}|{stamp}"
+    return out
+
+
+@router.get("/me/pulls/changes", response_model=PullChanges)
+async def pull_changes(
+    user: User = Depends(current_user),  # noqa: B008
+    db: AsyncSession = Depends(get_db),  # noqa: B008
+    redis: Redis = Depends(get_redis),  # noqa: B008
+) -> PullChanges:
+    rows = list(await db.scalars(select(TrackedPull).where(TrackedPull.user_id == user.id)))
+    checked = max((r.checked_at for r in rows), default=None)
+    snapshot = await snapshots.load(redis, PULLS_SNAPSHOT, user.id)
+    if snapshot is None:
+        return PullChanges(requested_at=None, landed=False, checked_at=checked, diff=None)
+    asked, before = snapshot
+    landed = checked is not None and checked > asked
+    return PullChanges(
+        requested_at=asked,
+        landed=landed,
+        checked_at=checked,
+        diff=snapshots.diff_out(diffs.compare(before, _fingerprints(rows))) if landed else None,
+    )
 
 
 # ------------------------------------------------------- notifications

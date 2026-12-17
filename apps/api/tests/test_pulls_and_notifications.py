@@ -40,7 +40,7 @@ def add_pull(sync_db: OrmSession, uid: int, number: int, status: str, **values: 
             nudge="Hi! Just checking in" if status == "stale" else None,
             days_quiet=9 if status == "stale" else 1,
             timeline=[{"at": now.isoformat(), "text": "@maintainer reviewed"}],
-            checked_at=now,
+            checked_at=values.pop("checked_at", now),
             changed_at=now - timedelta(minutes=number),
             **values,
         )
@@ -167,3 +167,36 @@ def test_one_click_unsubscribe(client: TestClient, sync_db: OrmSession, settings
     sync_db.expire_all()
     assert sync_db.scalar(select(EmailPrefs.enabled)) is False
     assert client.post(f"/api/v1/email/unsubscribe?u={uid}&t=nope").status_code == 400
+
+
+def test_check_now_reports_what_changed_once_the_check_ran(
+    client: TestClient, sync_db: OrmSession
+) -> None:
+    sign_in(client)
+    uid = user_id(sync_db)
+    earlier = datetime.now(UTC) - timedelta(hours=1)
+    add_pull(sync_db, uid, 1, "waiting_for_review", checked_at=earlier)
+    add_pull(sync_db, uid, 2, "waiting_for_review", checked_at=earlier)
+    assert client.get("/api/v1/me/pulls/changes").json()["requested_at"] is None
+
+    assert client.post("/api/v1/me/pulls/refresh", headers=csrf(client)).status_code == 200
+    waiting = client.get("/api/v1/me/pulls/changes").json()
+    assert waiting["requested_at"] and waiting["landed"] is False and waiting["diff"] is None
+
+    # The check runs: #1 was merged, #3 is new, every pull request was looked at.
+    now = datetime.now(UTC) + timedelta(seconds=1)
+    for pull in sync_db.scalars(select(TrackedPull)):
+        pull.checked_at = now
+        if pull.number == 1:
+            pull.status = "merged"
+            pull.changed_at = now
+    sync_db.commit()
+    add_pull(sync_db, uid, 3, "waiting_for_review", checked_at=now)
+
+    landed = client.get("/api/v1/me/pulls/changes").json()
+    assert landed["landed"] is True
+    diff = landed["diff"]
+    assert diff["added"] == ["pallets/flask#3"]
+    assert diff["changed"] == ["pallets/flask#1"]
+    assert diff["removed"] == []
+    assert (diff["before"], diff["after"]) == (2, 3)

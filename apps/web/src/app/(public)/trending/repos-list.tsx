@@ -1,7 +1,9 @@
 import Link from "next/link";
 import { Suspense } from "react";
-import { sharesText } from "@/lib/weights";
+import { NewTag, ResultNote } from "@/components/result-note";
+import { plural, type NoteContent } from "@/lib/notes";
 import type { RankChange, TrendingRepo, TrendingRepos } from "@/lib/public";
+import { sharesText } from "@/lib/weights";
 import { WeightsPanel } from "./weights-panel";
 import { WEIGHT_ITEMS } from "./weights";
 
@@ -46,17 +48,25 @@ function measured(repo: TrendingRepo, days: number) {
   return null;
 }
 
-/** "Since the last update: 3 new, 2 left, 5 moved", or that nothing changed. */
-export function changeNote(change: RankChange | null): string | null {
-  if (!change) return null;
-  if (change.first_run) return `First ranking: ${change.entered} repos.`;
-  if (change.nothing) return "Nothing changed since the last hourly update.";
-  const parts = [
-    change.entered ? `${change.entered} new` : null,
-    change.left ? `${change.left} left` : null,
-    change.moved ? `${change.moved} moved` : null,
-  ].filter(Boolean);
-  return `Since the last hourly update: ${parts.join(", ")}.`;
+/** What the last hourly update changed: "Updated 12 min ago · 8 changes", counts and details. */
+export function changeNote(updated: string | null, change: RankChange | null): NoteContent {
+  const when = `Updated ${ago(updated)}`;
+  if (!change) return { title: when };
+  if (change.first_run) return { title: `${when} · first ranking of ${plural(change.entered, "repo", "repos")}` };
+  const total = change.entered + change.left + change.moved;
+  return {
+    title: `${when} · ${change.nothing ? "nothing changed" : plural(total, "change", "changes")}`,
+    // Runs from before the counts were kept have none.
+    counts:
+      change.before || change.after
+        ? `Before: ${plural(change.before, "repo", "repos")} → After: ${change.after}`
+        : undefined,
+    details: [
+      change.entered ? `${change.entered} new in the list` : null,
+      change.left ? `${change.left} left the list` : null,
+      change.moved ? `${change.moved} moved up or down` : null,
+    ].filter((line): line is string => line !== null),
+  };
 }
 
 /** The score as a bar: it compares repos within this list, so it is a rank, not a grade. */
@@ -129,11 +139,7 @@ export function TrendingRepoList({ data, keep = "" }: { data: TrendingRepos | nu
         </Suspense>
       ) : null}
 
-      {data && data.tracked ? (
-        <p role="status" aria-live="polite" className="text-sm text-ink-2">
-          Updated {ago(data.computed_at)}. {changeNote(data.change) ?? ""}
-        </p>
-      ) : null}
+      {data && data.tracked ? <ResultNote note={changeNote(data.computed_at, data.change)} /> : null}
 
       {data === null ? <p className="text-warn">Trending is not available right now.</p> : null}
       {data && data.repos.length === 0 ? (
@@ -158,9 +164,12 @@ export function TrendingRepoList({ data, keep = "" }: { data: TrendingRepos | nu
                 ) : null}
                 <div className="flex min-w-0 flex-1 flex-col gap-1">
                   <div className="flex flex-wrap items-baseline justify-between gap-2">
-                    <a href={r.url ?? `https://github.com/${r.repo}`} className="min-w-0 break-all font-mono font-semibold hover:underline">
-                      {r.repo}
-                    </a>
+                    <span className="flex min-w-0 flex-wrap items-center gap-2">
+                      <a href={r.url ?? `https://github.com/${r.repo}`} className="min-w-0 break-all font-mono font-semibold hover:underline">
+                        {r.repo}
+                      </a>
+                      {r.new ? <NewTag /> : null}
+                    </span>
                     <span className="flex items-center gap-3 text-sm">
                       <span className="font-semibold text-good">+{number.format(r.stars_gained)} stars</span>
                       <ScoreBar score={r.score} />

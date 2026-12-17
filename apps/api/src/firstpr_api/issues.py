@@ -18,6 +18,7 @@ from redis.asyncio import Redis
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from firstpr_api import snapshots
 from firstpr_api.deps import (
     Jobs,
     current_user,
@@ -29,6 +30,7 @@ from firstpr_api.deps import (
 )
 from firstpr_api.settings import Settings
 from firstpr_platform import accounts, picks, plan
+from firstpr_platform import changes as diffs
 from firstpr_platform.db import ACTIVE, IssueCard, Reservation, User, utcnow
 from firstpr_platform.github_oauth import GitHubAuthError
 from issueradar.models import Availability, TimeBucket
@@ -113,6 +115,8 @@ class Changes(BaseModel):
     new_activity: int
     now_taken: int
     data_updated_at: datetime | None
+    # Against what the user could see when they pressed Refresh; None without a snapshot.
+    diff: snapshots.DiffOut | None = None
 
 
 class EventIn(BaseModel):
@@ -301,11 +305,29 @@ async def _pool_cards(db: AsyncSession, user: User) -> Any:
     return func.lower(IssueCard.repo_full_name).in_(names)
 
 
+SNAPSHOT = "explore"
+
+
+async def _open_cards(db: AsyncSession, user: User) -> dict[str, str]:
+    """The open issues this user can see, as key -> fingerprint, for the refresh diff."""
+    in_pool = await _pool_cards(db, user)
+    rows = await db.execute(
+        select(
+            IssueCard.repo_full_name, IssueCard.number, IssueCard.availability, IssueCard.changed_at
+        ).where(in_pool, IssueCard.availability.in_(picks.OPEN_STATES))
+    )
+    return {
+        f"{repo}#{number}": f"{availability}|{changed_at.isoformat() if changed_at else ''}"
+        for repo, number, availability, changed_at in rows
+    }
+
+
 @router.get("/issues/changes", response_model=Changes)
 async def changes(
     since: datetime,
     user: User = Depends(current_user),  # noqa: B008
     db: AsyncSession = Depends(get_db),  # noqa: B008
+    redis: Redis = Depends(get_redis),  # noqa: B008
 ) -> Changes:
     in_pool = await _pool_cards(db, user)
     rows = await db.execute(
@@ -315,11 +337,16 @@ async def changes(
     )
     counts: dict[str, int] = {state: n for state, n in rows.all()}
     open_now = sum(n for state, n in counts.items() if state in picks.OPEN_STATES)
+    snapshot = await snapshots.load(redis, SNAPSHOT, user.id)
+    diff = None
+    if snapshot is not None:
+        diff = snapshots.diff_out(diffs.compare(snapshot[1], await _open_cards(db, user)))
     return Changes(
         since=since,
         new_activity=open_now,
         now_taken=sum(counts.values()) - open_now,
         data_updated_at=await db.scalar(select(func.max(IssueCard.refreshed_at)).where(in_pool)),
+        diff=diff,
     )
 
 
@@ -364,6 +391,8 @@ async def refresh(
         wait = max(1, await redis.ttl(f"{REFRESH_PREFIX}user:{user.id}"))
         minutes = (wait + 59) // 60
         raise HTTPException(429, f"You refreshed a moment ago. Try again in {minutes} min.")
+    # What the user sees now, so the page can say what the sync changed.
+    await snapshots.save(redis, SNAPSHOT, user.id, now, await _open_cards(db, user))
     sync_plan = await plan.build(db)
     if sync_plan.by_user.get(user.id):
         # Repos only this user watches, with their own token.

@@ -1,14 +1,27 @@
 "use client";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { timeAgo } from "@/components/issue-bits";
+import { NewTag, ResultNote, setNewKeys, useNewKeys } from "@/components/result-note";
 import { useNow } from "@/components/use-now";
-import { getJson, sendJson, type Pull, type Pulls } from "@/lib/api";
+import { getJson, sendJson, type Pull, type PullChanges, type Pulls } from "@/lib/api";
+import { diffNote } from "@/lib/notes";
 
 const DONE = new Set(["merged", "closed_unmerged"]);
+// Stop waiting for the check to land after this long; it keeps going in the background.
+const CHECK_WAIT_MS = 3 * 60_000;
+const PULL_NOUNS = {
+  one: "pull request",
+  many: "pull requests",
+  added: "new",
+  removed: "no longer tracked",
+  changed: "with a new status or activity",
+};
 
-function PullCard({ pull }: { pull: Pull }) {
+const keyOf = (p: Pull) => `${p.repo}#${p.number}`;
+
+function PullCard({ pull, isNew }: { pull: Pull; isNew: boolean }) {
   const [copied, setCopied] = useState(false);
   const tone = pull.needs_you
     ? "border-warn/40 text-warn"
@@ -25,6 +38,7 @@ function PullCard({ pull }: { pull: Pull }) {
           {pull.status_label}
         </span>
         {pull.draft ? <span className="text-xs text-ink-2">Draft</span> : null}
+        {isNew ? <NewTag /> : null}
       </div>
       {pull.url ? (
         <a href={pull.url} target="_blank" rel="noreferrer" className="text-lg font-semibold hover:underline">
@@ -78,7 +92,17 @@ function PullCard({ pull }: { pull: Pull }) {
   );
 }
 
-function Group({ title, pulls, empty }: { title: string; pulls: Pull[]; empty: string }) {
+function Group({
+  title,
+  pulls,
+  empty,
+  fresh,
+}: {
+  title: string;
+  pulls: Pull[];
+  empty: string;
+  fresh: Set<string>;
+}) {
   return (
     <section className="flex flex-col gap-3">
       <h2 className="text-xl font-semibold">
@@ -87,7 +111,7 @@ function Group({ title, pulls, empty }: { title: string; pulls: Pull[]; empty: s
       {pulls.length ? (
         <ul className="flex flex-col gap-3">
           {pulls.map((p) => (
-            <PullCard key={`${p.repo}#${p.number}`} pull={p} />
+            <PullCard key={keyOf(p)} pull={p} isNew={fresh.has(keyOf(p))} />
           ))}
         </ul>
       ) : (
@@ -105,19 +129,40 @@ export default function PullsPage() {
     queryFn: () => getJson<Pulls>("/api/v1/me/pulls", "your pull requests"),
     refetchInterval: 60_000,
   });
+  const [asked, setAsked] = useState<number | null>(null);
   const refresh = useMutation({
     mutationFn: () => sendJson<Pulls>("/api/v1/me/pulls/refresh", "check GitHub"),
     onSuccess: (fresh) => {
       queryClient.setQueryData(["pulls"], fresh);
-      // The check runs in the background; look again shortly.
-      window.setTimeout(() => queryClient.invalidateQueries({ queryKey: ["pulls"] }), 15_000);
+      queryClient.removeQueries({ queryKey: ["pull-changes"] });
+      setAsked(Date.now());
+      // "New" lasts until the next check.
+      setNewKeys("pulls", []);
     },
   });
+  // The check runs in the background; ask every few seconds what it changed.
+  const waiting = asked !== null && now - asked < CHECK_WAIT_MS;
+  const checkChanges = useQuery({
+    queryKey: ["pull-changes"],
+    queryFn: () => getJson<PullChanges>("/api/v1/me/pulls/changes", "what changed"),
+    enabled: asked !== null,
+    refetchInterval: (query) => (query.state.data?.landed || !waiting ? false : 5_000),
+  });
+  const landed = checkChanges.data?.landed ? checkChanges.data : null;
+  const diff = landed?.diff ?? null;
+  useEffect(() => {
+    if (!diff) return;
+    setNewKeys("pulls", diff.added);
+    queryClient.invalidateQueries({ queryKey: ["pulls"] });
+  }, [diff, queryClient]);
+  const fresh = useNewKeys("pulls").keys;
+  const note =
+    landed && diff ? diffNote(diff, "Checked GitHub", landed.checked_at ?? new Date(), PULL_NOUNS) : null;
 
   if (error) return <p className="text-warn">{error.message}</p>;
   if (!data) return <p className="text-ink-2">Loading</p>;
   const needs = data.items.filter((p) => p.needs_you);
-  const waiting = data.items.filter((p) => !p.needs_you && !DONE.has(p.status));
+  const waitingOn = data.items.filter((p) => !p.needs_you && !DONE.has(p.status));
   const done = data.items.filter((p) => DONE.has(p.status));
   const waitUntil = data.next_refresh_at ? new Date(data.next_refresh_at).getTime() : 0;
   const cooling = waitUntil > now;
@@ -149,6 +194,14 @@ export default function PullsPage() {
         </div>
       </div>
       {refresh.error ? <p className="text-sm text-warn">{refresh.error.message}</p> : null}
+      {asked !== null && !landed ? (
+        <p className="rounded-md border border-line bg-surface p-3 text-sm">
+          {waiting
+            ? "Checking GitHub. This page updates when it is done."
+            : "The check is taking longer than usual. Changes show up here as they arrive."}
+        </p>
+      ) : null}
+      <ResultNote note={note} />
       {data.items.length === 0 ? (
         <p className="rounded-lg border border-line bg-surface p-5 text-ink-2">
           No pull requests yet. Ones you open through FirstPR, and your other public pull requests
@@ -156,9 +209,9 @@ export default function PullsPage() {
         </p>
       ) : (
         <>
-          <Group title="Needs you" pulls={needs} empty="Nothing needs you right now." />
-          <Group title="Waiting on others" pulls={waiting} empty="Nothing waiting." />
-          <Group title="Done" pulls={done} empty="Nothing merged or closed yet." />
+          <Group title="Needs you" pulls={needs} empty="Nothing needs you right now." fresh={fresh} />
+          <Group title="Waiting on others" pulls={waitingOn} empty="Nothing waiting." fresh={fresh} />
+          <Group title="Done" pulls={done} empty="Nothing merged or closed yet." fresh={fresh} />
         </>
       )}
     </main>

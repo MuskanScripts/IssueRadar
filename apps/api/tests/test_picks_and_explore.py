@@ -9,7 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session as OrmSession
 
 from conftest import FakeGitHub, FakeJobs, add_card, csrf, sign_in
-from firstpr_platform.db import FeatureInterest, RecommendationEvent, Reservation
+from firstpr_platform.db import FeatureInterest, IssueCard, RecommendationEvent, Reservation
 
 PYTHON_STRONG = {
     "level": "beginner",
@@ -396,3 +396,40 @@ def test_the_theme_is_saved_per_user_and_system_clears_it(client: TestClient) ->
     assert bad.status_code == 422
     no_csrf = client.put("/api/v1/me/theme", json={"theme": "dark"})
     assert no_csrf.status_code == 403
+
+
+def test_refresh_diff_says_what_was_added_removed_and_changed(
+    client: TestClient, sync_db: OrmSession
+) -> None:
+    old = datetime.now(UTC) - timedelta(hours=2)
+    for n in (1, 2, 3):
+        add_card(sync_db, "pallets/flask", n, changed_at=old)
+    sign_in(client)
+    onboard(client)
+    pressed = client.post("/api/v1/me/refresh", headers=csrf(client)).json()["requested_at"]
+
+    # The sync lands: #2 got new activity, #3 was claimed, #4 is new.
+    later = datetime.now(UTC)
+    two = sync_db.scalar(select(IssueCard).where(IssueCard.number == 2))
+    three = sync_db.scalar(select(IssueCard).where(IssueCard.number == 3))
+    assert two is not None and three is not None
+    two.changed_at = later
+    three.availability = "claimed"
+    sync_db.commit()
+    add_card(sync_db, "pallets/flask", 4)
+
+    diff = client.get("/api/v1/issues/changes", params={"since": pressed}).json()["diff"]
+    assert diff["added"] == ["pallets/flask#4"]
+    assert diff["removed"] == ["pallets/flask#3"]
+    assert diff["changed"] == ["pallets/flask#2"]
+    assert (diff["before"], diff["after"]) == (3, 3)
+    assert diff["nothing"] is False
+
+
+def test_refresh_diff_when_nothing_changed(client: TestClient, sync_db: OrmSession) -> None:
+    add_card(sync_db, "pallets/flask", 1)
+    sign_in(client)
+    onboard(client)
+    pressed = client.post("/api/v1/me/refresh", headers=csrf(client)).json()["requested_at"]
+    diff = client.get("/api/v1/issues/changes", params={"since": pressed}).json()["diff"]
+    assert diff["nothing"] is True and (diff["before"], diff["after"]) == (1, 1)

@@ -72,6 +72,8 @@ export type TrendingRepo = {
   url: string | null;
   avatar_url: string | null;
   in_catalogue: boolean;
+  // Entered the ranking in the last hourly run.
+  new: boolean;
 };
 
 /** What the last hourly run changed in a window's ranking (all languages). */
@@ -82,6 +84,9 @@ export type RankChange = {
   first_run: boolean;
   nothing: boolean;
   computed_at: string;
+  // Repos in the list before and after the run (0 from runs before this was kept).
+  before: number;
+  after: number;
 };
 
 /** How much each part counts in the Trending score: whole numbers, each its share of the total. */

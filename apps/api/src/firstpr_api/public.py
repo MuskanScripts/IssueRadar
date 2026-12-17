@@ -356,6 +356,8 @@ class TrendingRepoItem(BaseModel):
     url: str | None
     avatar_url: str | None
     in_catalogue: bool
+    # Entered the ranking in the last hourly run. Shown as "New" until the next one.
+    new: bool = False
 
 
 class RankChange(BaseModel):
@@ -367,6 +369,9 @@ class RankChange(BaseModel):
     first_run: bool
     nothing: bool
     computed_at: datetime
+    # How many repos the list had before and after the run (0 from runs before this was kept).
+    before: int = 0
+    after: int = 0
 
 
 class Weights(BaseModel):
@@ -461,6 +466,9 @@ async def trending_repos(
                 entered=sum(1 for gid in after if gid not in before),
             )
         catalogue = {n.lower() for n in await db.scalars(select(CatalogueRepo.full_name))}
+        stored_change = await redis.get(TRENDING_CHANGE_KEY + window)
+        stored = json.loads(stored_change) if stored_change else None
+        new_ids = set(stored.get("entered_ids", [])) if stored else set()
         items = [
             TrendingRepoItem(
                 rank=position,
@@ -480,6 +488,7 @@ async def trending_repos(
                 url=repo.html_url,
                 avatar_url=repo.avatar_url,
                 in_catalogue=repo.full_name.lower() in catalogue,
+                new=rank.github_id in new_ids,
             )
             for position, (rank, value) in enumerate(ordered, start=1)
             for repo in [repo_of[rank.github_id]]
@@ -500,11 +509,18 @@ async def trending_repos(
         tracked = await db.scalar(select(func.count()).select_from(TrendingRepo)) or 0
         since = await db.scalar(select(func.min(TrendingRepo.first_seen_at)))
         change = None
-        raw = await redis.get(TRENDING_CHANGE_KEY + window)
-        if raw:
-            stored = json.loads(raw)
+        if stored:
             first, moves = stored["first_run"], stored["entered"] + stored["left"] + stored["moved"]
-            change = RankChange(**stored, nothing=not first and moves == 0)
+            change = RankChange(
+                entered=stored["entered"],
+                left=stored["left"],
+                moved=stored["moved"],
+                first_run=first,
+                nothing=not first and moves == 0,
+                computed_at=stored["computed_at"],
+                before=stored.get("before", 0),
+                after=stored.get("after", 0),
+            )
         return TrendingRepos(
             window=window,
             language=language,

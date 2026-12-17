@@ -1,9 +1,11 @@
 "use client";
 
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { IssueRow, timeAgo } from "@/components/issue-bits";
+import { NewTag, ResultNote, setNewKeys, useNewKeys } from "@/components/result-note";
 import { useNow } from "@/components/use-now";
+import { clock, diffNote, type NoteContent } from "@/lib/notes";
 import {
   getJson,
   sendJson,
@@ -20,6 +22,14 @@ type Filters = { level: string; skill: string; language: string; fresh: string }
 const NO_FILTERS: Filters = { level: "", skill: "", language: "", fresh: "" };
 // Stop waiting for a refresh to land after this long; the sync keeps going.
 const REFRESH_WAIT_MS = 3 * 60_000;
+
+const ISSUE_NOUNS = {
+  one: "issue",
+  many: "issues",
+  added: "new",
+  removed: "closed or claimed",
+  changed: "with new activity",
+};
 
 function newSeed() {
   return Math.random().toString(36).slice(2, 10);
@@ -106,8 +116,29 @@ export default function ExplorePage() {
     onSuccess: (state) => {
       queryClient.setQueryData(["refresh-state"], state);
       setSince(state.requested_at);
+      // "New" lasts until the next refresh.
+      setNewKeys("explore", []);
     },
   });
+  const newKeys = useNewKeys("explore");
+  const diff = landed ? (changes.data?.diff ?? null) : null;
+  useEffect(() => {
+    if (diff) setNewKeys("explore", diff.added);
+  }, [diff]);
+  let note: NoteContent | null = null;
+  if (landed && changes.data) {
+    const at = changes.data.data_updated_at ?? new Date();
+    // Without a snapshot (it expired), say what moved since the button was pressed.
+    note = diff
+      ? diffNote(diff, "Checked GitHub", at, ISSUE_NOUNS)
+      : {
+          title: `Checked GitHub at ${clock(at)}`,
+          details: [
+            `${changes.data.new_activity} with new activity`,
+            `${changes.data.now_taken} claimed by others`,
+          ],
+        };
+  }
 
   const nextAllowed = refreshState.data?.next_allowed_at;
   const coolingDown = nextAllowed != null && new Date(nextAllowed).getTime() > now;
@@ -156,28 +187,18 @@ export default function ExplorePage() {
           The check is taking longer than usual. New activity shows up here as it arrives.
         </p>
       ) : null}
-      {landed && changes.data ? (
-        <div
-          role="status"
-          className="flex flex-wrap items-center gap-3 rounded-md border border-accent/40 bg-surface p-3 text-sm"
+      <ResultNote note={note}>
+        <button
+          type="button"
+          onClick={() => {
+            setSince(null);
+            queryClient.invalidateQueries({ queryKey: ["issues"] });
+          }}
+          className="font-semibold text-accent underline"
         >
-          <span>
-            Up to date. {changes.data.new_activity} issue
-            {changes.data.new_activity === 1 ? "" : "s"} with new activity,{" "}
-            {changes.data.now_taken} claimed by others since you looked.
-          </span>
-          <button
-            type="button"
-            onClick={() => {
-              setSince(null);
-              queryClient.invalidateQueries({ queryKey: ["issues"] });
-            }}
-            className="font-semibold text-accent underline"
-          >
-            Show the new list
-          </button>
-        </div>
-      ) : null}
+          Show the new list
+        </button>
+      </ResultNote>
 
       <div className="flex flex-wrap items-end gap-3 rounded-lg border border-line bg-surface p-3">
         <Select
@@ -262,7 +283,12 @@ export default function ExplorePage() {
       ) : null}
       <ul className="flex flex-col gap-3">
         {items.map((issue) => (
-          <IssueRow key={`${issue.repo}#${issue.number}`} issue={issue} surface="explore" />
+          <IssueRow
+            key={`${issue.repo}#${issue.number}`}
+            issue={issue}
+            surface="explore"
+            badge={newKeys.keys.has(`${issue.repo}#${issue.number}`) ? <NewTag /> : null}
+          />
         ))}
       </ul>
       {issues.hasNextPage ? (

@@ -282,6 +282,9 @@ def test_rank_changes_between_two_runs() -> None:
     change = trending.rank_change([1, 2, 3], [2, 1, 4])
     assert (change.entered, change.left, change.moved) == (1, 1, 2)
     assert not change.nothing
+    # Counts before and after, and which repos are new, for the page's note and New tags.
+    assert (change.before, change.after, change.entered_ids) == (3, 3, [4])
+    assert first.entered_ids == []  # a first ranking tags nothing
 
 
 async def test_rebuilding_the_ranking_reports_what_changed(db: AsyncSession) -> None:
