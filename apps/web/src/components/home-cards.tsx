@@ -220,7 +220,7 @@ export function StatCards() {
 export function TrendingTop() {
   const trending = useQuery({
     queryKey: ["home-trending"],
-    queryFn: () => getJson<TrendingRepos>("/api/v1/trending/repos?window=week", "trending repos"),
+    queryFn: () => getJson<TrendingRepos>("/api/v1/public/trending/repos?window=week", "trending repos"),
     staleTime: 10 * 60_000,
   });
   const top = trending.data?.repos.slice(0, 5) ?? [];
