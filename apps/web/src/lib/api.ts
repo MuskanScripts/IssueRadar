@@ -125,6 +125,8 @@ export type RefreshState = {
   requested_at: string | null;
   next_allowed_at: string | null;
   data_updated_at: string | null;
+  // No new check started: one from the last 2 minutes was reused, so ask what changed now.
+  reused: boolean;
 };
 
 /** What a refresh changed: keys such as "pallets/flask#12" (at most 50 each; counts exact). */

@@ -29,6 +29,7 @@ export type Nouns = {
 /** Turns a diff into a note: "Checked GitHub at 10:42 · 3 changes", counts and details. */
 export function diffNote(diff: Diff, action: string, at: string | Date, nouns: Nouns): NoteContent {
   const total = diff.added_count + diff.removed_count + diff.changed_count;
+  const unchanged = Math.max(0, diff.before - diff.removed_count - diff.changed_count);
   const details = [
     diff.added_count ? `${plural(diff.added_count, nouns.one, nouns.many)} ${nouns.added}` : null,
     diff.removed_count
@@ -40,7 +41,18 @@ export function diffNote(diff: Diff, action: string, at: string | Date, nouns: N
   ].filter((line): line is string => line !== null);
   return {
     title: `${action} at ${clock(at)} · ${diff.nothing ? "nothing changed" : plural(total, "change", "changes")}`,
-    counts: `Before: ${plural(diff.before, nouns.one, nouns.many)} → After: ${diff.after}`,
+    counts: `Before: ${plural(diff.before, nouns.one, nouns.many)} → After: ${diff.after} · ${unchanged} unchanged`,
     details,
+  };
+}
+
+/** "Shuffled at 10:42 · 18 of 20 moved": how many of the issues on screen changed place. */
+export function shuffleNote(before: string[], after: string[], total: number | undefined): NoteContent {
+  const shown = Math.min(before.length, after.length);
+  const moved = before.slice(0, shown).filter((key, i) => after[i] !== key).length;
+  return {
+    title: `Shuffled at ${clock(new Date())} · ${moved} of ${shown} moved`,
+    counts: total === undefined ? undefined : `Before: ${plural(total, "issue", "issues")} → After: ${total}`,
+    details: ["Same issues, in a random order. Pick an order or click a column to sort again."],
   };
 }

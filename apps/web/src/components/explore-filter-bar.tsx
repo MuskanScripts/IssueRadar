@@ -122,7 +122,6 @@ export function ExploreFilterBar({
   skills,
   total,
   loading,
-  onShuffle,
 }: {
   filters: ExploreFilters;
   onChange: (next: ExploreFilters) => void;
@@ -130,7 +129,6 @@ export function ExploreFilterBar({
   skills: string[];
   total: number | undefined;
   loading: boolean;
-  onShuffle: () => void;
 }) {
   const set = (patch: Partial<ExploreFilters>) => onChange({ ...filters, ...patch });
   const [q, setQ] = useSettled(filters.q, (value) => set({ q: value }));
@@ -202,13 +200,6 @@ export function ExploreFilterBar({
               ["health", "Repo health"],
             ]}
           />
-          <button
-            type="button"
-            onClick={onShuffle}
-            className="min-h-9 rounded-md border border-line px-3 text-sm font-semibold"
-          >
-            Shuffle
-          </button>
           <div role="group" aria-label="Show as" className="flex">
             {(["list", "table"] as const).map((view) => (
               <button

@@ -11,38 +11,24 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useRef, useState } from "react";
 import { ExploreFilterBar } from "@/components/explore-filter-bar";
 import { ExploreTable, KeyHelp, keyOf, rowId } from "@/components/explore-table";
-import { IssueRow, timeAgo } from "@/components/issue-bits";
-import { NewTag, ResultNote, setNewKeys, useNewKeys } from "@/components/result-note";
+import { ListActions } from "@/components/list-actions";
+import { IssueRow } from "@/components/issue-bits";
+import { NewTag, ResultNote, useNewKeys } from "@/components/result-note";
 import { SavedViews } from "@/components/saved-views";
-import { useNow } from "@/components/use-now";
 import { apiParams, filterParams, readFilters, sortBy, type ExploreFilters } from "@/lib/explore-filters";
-import { clock, diffNote, type NoteContent } from "@/lib/notes";
+import { type NoteContent } from "@/lib/notes";
 import {
   getJson,
   hideIssue,
   issuePath,
   logEvent,
-  sendJson,
   unhideIssue,
-  type Changes,
   type Hidden,
   type Issue,
   type IssuePage,
   type Options,
   type Profile,
-  type RefreshState,
 } from "@/lib/api";
-
-// Stop waiting for a refresh to land after this long; the sync keeps going.
-const REFRESH_WAIT_MS = 3 * 60_000;
-
-const ISSUE_NOUNS = {
-  one: "issue",
-  many: "issues",
-  added: "new",
-  removed: "closed or claimed",
-  changed: "with new activity",
-};
 
 function newSeed() {
   return Math.random().toString(36).slice(2, 10);
@@ -59,7 +45,6 @@ export default function ExplorePage() {
 
 function Explore() {
   const queryClient = useQueryClient();
-  const now = useNow(10_000);
   const router = useRouter();
   const pathname = usePathname();
   const query = useSearchParams();
@@ -68,7 +53,6 @@ function Explore() {
     const search = filterParams(next).toString();
     router.replace(search ? `${pathname}?${search}` : pathname, { scroll: false });
   };
-  const [since, setSince] = useState<string | null>(null);
 
   const options = useQuery({
     queryKey: ["onboarding-options"],
@@ -94,53 +78,7 @@ function Explore() {
     placeholderData: keepPreviousData,
   });
 
-  const waiting = since !== null && now - new Date(since).getTime() < REFRESH_WAIT_MS;
-  const refreshState = useQuery({
-    queryKey: ["refresh-state"],
-    queryFn: () => getJson<RefreshState>("/api/v1/me/refresh", "the refresh state"),
-    refetchInterval: waiting ? 10_000 : 60_000,
-  });
-  const landed =
-    since !== null &&
-    refreshState.data?.data_updated_at != null &&
-    new Date(refreshState.data.data_updated_at) > new Date(since);
-  const changes = useQuery({
-    queryKey: ["changes", since],
-    queryFn: () =>
-      getJson<Changes>(`/api/v1/issues/changes?since=${encodeURIComponent(since ?? "")}`, "changes"),
-    enabled: landed,
-  });
-  const refresh = useMutation({
-    mutationFn: () => sendJson<RefreshState>("/api/v1/me/refresh", "refresh"),
-    onSuccess: (state) => {
-      queryClient.setQueryData(["refresh-state"], state);
-      setSince(state.requested_at);
-      // "New" lasts until the next refresh.
-      setNewKeys("explore", []);
-    },
-  });
   const newKeys = useNewKeys("explore");
-  const diff = landed ? (changes.data?.diff ?? null) : null;
-  useEffect(() => {
-    if (diff) setNewKeys("explore", diff.added);
-  }, [diff]);
-  let note: NoteContent | null = null;
-  if (landed && changes.data) {
-    const at = changes.data.data_updated_at ?? new Date();
-    // Without a snapshot (it expired), say what moved since the button was pressed.
-    note = diff
-      ? diffNote(diff, "Checked GitHub", at, ISSUE_NOUNS)
-      : {
-          title: `Checked GitHub at ${clock(at)}`,
-          details: [
-            `${changes.data.new_activity} with new activity`,
-            `${changes.data.now_taken} claimed by others`,
-          ],
-        };
-  }
-
-  const nextAllowed = refreshState.data?.next_allowed_at;
-  const coolingDown = nextAllowed != null && new Date(nextAllowed).getTime() > now;
   const items = issues.data?.pages.flatMap((p) => p.items) ?? [];
   const total = issues.data?.pages[0]?.total;
   const mySkills = [...new Set(profile.data?.skills.map((s) => s.name) ?? [])].sort();
@@ -257,56 +195,19 @@ function Explore() {
 
   return (
     <main className="flex flex-col gap-5">
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h1 className="text-3xl font-bold">Explore</h1>
-          <p className="text-ink-2">
-            Open issues nobody has claimed, best fit first.{" "}
-            {refreshState.data?.data_updated_at
-              ? `Updated ${timeAgo(refreshState.data.data_updated_at)}.`
-              : null}
-          </p>
-        </div>
-        <div className="flex flex-col items-end gap-1">
-          <button
-            type="button"
-            onClick={() => refresh.mutate()}
-            disabled={refresh.isPending || coolingDown}
-            className="rounded-md border border-line px-4 py-2 font-semibold disabled:opacity-50"
-          >
-            {refresh.isPending ? "Asking GitHub" : "Refresh"}
-          </button>
-          <span className="text-xs text-ink-2">
-            {coolingDown && nextAllowed
-              ? `Again in ${Math.max(1, Math.round((new Date(nextAllowed).getTime() - now) / 60_000))} min`
-              : "Checks GitHub for new activity"}
-          </span>
-        </div>
+      <div>
+        <h1 className="text-3xl font-bold">Explore</h1>
+        <p className="text-ink-2">Open issues nobody has claimed, best fit first.</p>
       </div>
-
-      {refresh.error ? <p className="text-sm text-warn">{refresh.error.message}</p> : null}
-      {since && !landed && waiting ? (
-        <p role="status" className="rounded-md border border-line bg-surface p-3 text-sm">
-          Checking GitHub for changes. This page updates when it is done.
-        </p>
-      ) : null}
-      {since && !landed && !waiting ? (
-        <p role="status" className="rounded-md border border-line bg-surface p-3 text-sm">
-          The check is taking longer than usual. New activity shows up here as it arrives.
-        </p>
-      ) : null}
-      <ResultNote note={note}>
-        <button
-          type="button"
-          onClick={() => {
-            setSince(null);
-            queryClient.invalidateQueries({ queryKey: ["issues"] });
-          }}
-          className="font-semibold text-accent underline"
-        >
-          Show the new list
-        </button>
-      </ResultNote>
+      <ListActions
+        scope="explore"
+        queryKey={["issues"]}
+        items={items}
+        total={total}
+        onShuffle={() => setFilters({ ...filters, sort: "shuffle", seed: newSeed() })}
+        shuffling={filters.sort === "shuffle"}
+        settled={!issues.isPlaceholderData}
+      />
 
       <ExploreFilterBar
         filters={filters}
@@ -315,7 +216,6 @@ function Explore() {
         skills={mySkills}
         total={total}
         loading={issues.isPlaceholderData}
-        onShuffle={() => setFilters({ ...filters, sort: "shuffle", seed: newSeed() })}
       />
       <SavedViews filters={filters} onOpen={setFilters} total={total} />
 

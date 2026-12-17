@@ -206,19 +206,63 @@ def test_explore_filters_and_pages_without_repeats(client: TestClient, sync_db: 
     assert client.get("/api/v1/issues", params={"cursor": "nonsense"}).status_code == 422
 
 
-def test_refresh_once_every_five_minutes(
+def test_refresh_asks_github_once_and_reuses_a_check_from_just_now(
     client: TestClient, sync_db: OrmSession, jobs: FakeJobs
 ) -> None:
     add_card(sync_db, "pallets/flask", 1)
     sign_in(client)
     onboard(client)
     assert client.post("/api/v1/me/refresh").status_code == 403
-    first = client.post("/api/v1/me/refresh", headers=csrf(client))
-    assert first.status_code == 200 and first.json()["next_allowed_at"]
+    first = client.post("/api/v1/me/refresh", headers=csrf(client)).json()
+    assert first["reused"] is False and first["requested_at"]
     assert [j[0] for j in jobs.queued] == ["sync_catalogue"]
-    again = client.post("/api/v1/me/refresh", headers=csrf(client))
-    assert again.status_code == 429 and "min" in again.json()["detail"]
+    # Pressed again while the check runs: wait for the same one.
+    again = client.post("/api/v1/me/refresh", headers=csrf(client)).json()
+    assert again["requested_at"] == first["requested_at"] and again["reused"] is False
+    assert len(jobs.queued) == 1
     assert client.get("/api/v1/me/refresh").json()["requested_at"]
+
+
+def land_sync(sync_db: OrmSession) -> None:
+    """The worker finished: every card was just refreshed."""
+    for card in sync_db.scalars(select(IssueCard)):
+        card.refreshed_at = datetime.now(UTC) + timedelta(seconds=1)
+    sync_db.commit()
+
+
+def test_refreshing_twice_in_a_row_says_nothing_changed_the_second_time(
+    client: TestClient, sync_db: OrmSession, jobs: FakeJobs
+) -> None:
+    add_card(sync_db, "pallets/flask", 1)
+    add_card(sync_db, "pallets/flask", 2)
+    sign_in(client)
+    onboard(client)
+    first = client.post("/api/v1/me/refresh", headers=csrf(client)).json()
+    add_card(sync_db, "pallets/flask", 3)  # the check found a new issue
+    land_sync(sync_db)
+    found = client.get("/api/v1/issues/changes", params={"since": first["requested_at"]}).json()
+    assert found["diff"]["added"] == ["pallets/flask#3"]
+
+    second = client.post("/api/v1/me/refresh", headers=csrf(client)).json()
+    assert second["reused"] is True and len(jobs.queued) == 1  # GitHub was not asked again
+    same = client.get("/api/v1/issues/changes", params={"since": second["requested_at"]}).json()
+    assert same["diff"]["nothing"] is True
+    assert (same["diff"]["before"], same["diff"]["after"]) == (3, 3)
+
+
+def test_refresh_reuses_the_shared_check_when_it_is_not_due(
+    client: TestClient, sync_db: OrmSession, jobs: FakeJobs, github: FakeGitHub
+) -> None:
+    add_card(sync_db, "pallets/flask", 1)
+    sign_in(client)
+    onboard(client)
+    client.post("/api/v1/me/refresh", headers=csrf(client))
+    land_sync(sync_db)
+    # Someone else presses Refresh: the catalogue was checked moments ago.
+    first = as_someone_else(client, github)
+    other = client.post("/api/v1/me/refresh", headers=csrf(client)).json()
+    assert other["reused"] is True and len(jobs.queued) == 1
+    switch_to(client, first)
 
 
 def test_changes_since_a_refresh(client: TestClient, sync_db: OrmSession) -> None:

@@ -40,6 +40,8 @@ router = APIRouter()
 REFRESH_PREFIX = "firstpr:refresh:"
 LIVE_PREFIX = "firstpr:live:"
 PAGE_SIZE = 20
+# A Refresh this soon after the last check reuses it instead of asking GitHub again.
+REUSE_SECONDS = 120
 # "Less competition": issues with at most this many comments.
 QUIET_COMMENTS = 3
 
@@ -118,9 +120,13 @@ class Page(BaseModel):
 
 
 class RefreshState(BaseModel):
+    # The check the page waits for: compare against it with /issues/changes?since=.
     requested_at: datetime | None
     next_allowed_at: datetime | None
     data_updated_at: datetime | None
+    # True when no new check was started because one ran in the last REUSE_SECONDS
+    # (or the shared one is not due yet): what changed is already known, so ask now.
+    reused: bool = False
 
 
 class Changes(BaseModel):
@@ -428,7 +434,9 @@ async def changes(
 # ---------------------------------------------------------------- refresh
 
 
-async def _refresh_state(db: AsyncSession, redis: Redis, user: User) -> RefreshState:
+async def _refresh_state(
+    db: AsyncSession, redis: Redis, user: User, **override: Any
+) -> RefreshState:
     key = f"{REFRESH_PREFIX}user:{user.id}"
     raw = await redis.get(key)
     ttl = await redis.ttl(key)
@@ -436,11 +444,12 @@ async def _refresh_state(db: AsyncSession, redis: Redis, user: User) -> RefreshS
         datetime.fromisoformat(raw.decode() if isinstance(raw, bytes) else raw) if raw else None
     )
     in_pool = await _pool_cards(db, user)
-    return RefreshState(
-        requested_at=requested,
-        next_allowed_at=utcnow() + timedelta(seconds=ttl) if raw and ttl > 0 else None,
-        data_updated_at=await db.scalar(select(func.max(IssueCard.refreshed_at)).where(in_pool)),
-    )
+    state = {
+        "requested_at": requested,
+        "next_allowed_at": utcnow() + timedelta(seconds=ttl) if raw and ttl > 0 else None,
+        "data_updated_at": await db.scalar(select(func.max(IssueCard.refreshed_at)).where(in_pool)),
+    }
+    return RefreshState(**{**state, **override})
 
 
 @router.get("/me/refresh", response_model=RefreshState)
@@ -460,21 +469,40 @@ async def refresh(
     jobs: Jobs = Depends(get_jobs),  # noqa: B008
     settings: Settings = Depends(get_settings),  # noqa: B008
 ) -> RefreshState:
+    """Ask the worker to check this user's repos again, or reuse a check from just now.
+
+    Refresh never fails for pressing it twice: a check that ran in the last two
+    minutes is reused, and the page then says what changed since this press.
+    """
     every = settings.refresh_every_seconds
     now = utcnow()
-    if not await redis.set(f"{REFRESH_PREFIX}user:{user.id}", now.isoformat(), nx=True, ex=every):
-        wait = max(1, await redis.ttl(f"{REFRESH_PREFIX}user:{user.id}"))
-        minutes = (wait + 59) // 60
-        raise HTTPException(429, f"You refreshed a moment ago. Try again in {minutes} min.")
+    key = f"{REFRESH_PREFIX}user:{user.id}"
+    open_now = await _open_cards(db, user)
+    if not await redis.set(key, now.isoformat(), nx=True, ex=REUSE_SECONDS):
+        state = await _refresh_state(db, redis, user)
+        last = state.requested_at
+        if last is not None and (state.data_updated_at is None or state.data_updated_at < last):
+            # The last check is still running: wait for it with the same snapshot.
+            return state
+        # It finished: compare from here on, with nothing new asked of GitHub.
+        await snapshots.save(redis, SNAPSHOT, user.id, now, open_now)
+        return await _refresh_state(db, redis, user, requested_at=now, reused=True)
     # What the user sees now, so the page can say what the sync changed.
-    await snapshots.save(redis, SNAPSHOT, user.id, now, await _open_cards(db, user))
+    await snapshots.save(redis, SNAPSHOT, user.id, now, open_now)
+    asked = False
     sync_plan = await plan.build(db)
     if sync_plan.by_user.get(user.id):
         # Repos only this user watches, with their own token.
         await jobs.enqueue_job("sync_user", user.id, _job_id=f"sync-user:{user.id}")
-    # The shared catalogue at most once per interval, whoever asks.
+        asked = True
+    # The shared catalogue at most once per interval, whoever asks (the GitHub budget).
     if await redis.set(f"{REFRESH_PREFIX}catalogue", now.isoformat(), nx=True, ex=every):
         await jobs.enqueue_job("sync_catalogue", _job_id="sync-catalogue")
+        asked = True
+    if not asked:
+        # Everything was checked moments ago for someone else: reuse that.
+        await redis.delete(key)
+        return await _refresh_state(db, redis, user, requested_at=now, reused=True)
     return await _refresh_state(db, redis, user)
 
 
