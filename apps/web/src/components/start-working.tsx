@@ -8,6 +8,7 @@ import {
   getJson,
   sendJson,
   workspacePath,
+  type SetupForm,
   type Workspace,
   type WorkspaceList,
 } from "@/lib/api";
@@ -20,6 +21,13 @@ export function StartWorking({ repo, number, open }: { repo: string; number: num
     queryKey: ["workspaces"],
     queryFn: () => getJson<WorkspaceList>("/api/v1/workspaces", "your work"),
   });
+  // The one-time setup comes before the first start (it is skipped if it cannot load).
+  const setup = useQuery({
+    queryKey: ["setup"],
+    queryFn: () => getJson<SetupForm>("/api/v1/me/setup", "your setup"),
+  });
+  const needsSetup = setup.data?.saved === false;
+  const preferred = setup.data?.values.start_default;
   const start = useMutation({
     mutationFn: (mode: "codespace" | "local") =>
       sendJson<Workspace>("/api/v1/workspaces", "start", { json: { repo, number, mode } }),
@@ -51,6 +59,19 @@ export function StartWorking({ repo, number, open }: { repo: string; number: num
         </>
       ) : !open ? (
         <p className="text-sm text-ink-2">This issue is not free, so it cannot be started.</p>
+      ) : needsSetup ? (
+        <>
+          <p className="text-sm text-ink-2">
+            Before your first start, take two minutes to get ready: check FirstPR&apos;s access on
+            GitHub, and tell it the name and email for your commits and how you like to work.
+          </p>
+          <Link
+            href={`/setup?next=${encodeURIComponent(`/issues/${repo}/${number}`)}`}
+            className="self-start rounded-md bg-accent px-4 py-2 font-semibold text-accent-ink hover:opacity-90"
+          >
+            Get ready to contribute
+          </Link>
+        </>
       ) : (
         <>
           <p className="text-sm text-ink-2">
@@ -63,7 +84,11 @@ export function StartWorking({ repo, number, open }: { repo: string; number: num
               type="button"
               onClick={() => start.mutate("codespace")}
               disabled={start.isPending}
-              className="rounded-md bg-accent px-4 py-2 font-semibold text-accent-ink hover:opacity-90 disabled:opacity-50"
+              className={
+                preferred === "local"
+                  ? "rounded-md border border-line px-4 py-2 font-semibold disabled:opacity-50"
+                  : "rounded-md bg-accent px-4 py-2 font-semibold text-accent-ink hover:opacity-90 disabled:opacity-50"
+              }
             >
               {start.isPending && start.variables === "codespace" ? "Starting" : "Start in a Codespace"}
             </button>
@@ -71,7 +96,11 @@ export function StartWorking({ repo, number, open }: { repo: string; number: num
               type="button"
               onClick={() => start.mutate("local")}
               disabled={start.isPending}
-              className="rounded-md border border-line px-4 py-2 font-semibold disabled:opacity-50"
+              className={
+                preferred === "local"
+                  ? "order-first rounded-md bg-accent px-4 py-2 font-semibold text-accent-ink hover:opacity-90 disabled:opacity-50"
+                  : "rounded-md border border-line px-4 py-2 font-semibold disabled:opacity-50"
+              }
             >
               {start.isPending && start.variables === "local" ? "Starting" : "Work on my computer"}
             </button>

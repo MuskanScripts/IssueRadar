@@ -512,3 +512,29 @@ export function searchAll(q: string, limit = 5): Promise<SearchResults> {
 
 export const SEARCH_HINT =
   "Try fewer words, part of a repo name such as flask, or a GitHub handle.";
+
+/** /setup: the one-time "Get ready to contribute" form. */
+export type SetupForm = {
+  saved: boolean;
+  values: import("./setup").SetupValues;
+  choices: {
+    systems: Record<string, string>;
+    clone_methods: Record<string, string>;
+    editors: Record<string, string>;
+    start_defaults: Record<string, string>;
+    default_folders: Record<string, string>;
+    emails: { email: string; label: string }[];
+  };
+  branch_example: string;
+  updated_at: string | null;
+};
+
+/** What the GitHub App may do for the user, checked on request. */
+export type GitHubAccess = {
+  installed: boolean;
+  ready: boolean;
+  rights: { key: string; label: string; ok: boolean; detail: string }[];
+  settings_url: string;
+  install_url: string | null;
+  checked_at: string;
+};

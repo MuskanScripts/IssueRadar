@@ -126,11 +126,15 @@ class UserGitHub:
 
     async def app_installed(self, account: str) -> bool:
         """Whether the app this token belongs to is installed on `account`."""
+        return await self.installation(account) is not None
+
+    async def installation(self, account: str) -> dict[str, Any] | None:
+        """The app's installation on `account`, with its permissions; None if not installed."""
         data = await self._get("/user/installations", per_page=100)
-        return any(
-            str(i.get("account", {}).get("login", "")).lower() == account.lower()
-            for i in data.get("installations", [])
-        )
+        for found in data.get("installations", []):
+            if str(found.get("account", {}).get("login", "")).lower() == account.lower():
+                return dict(found)
+        return None
 
     async def repo(self, full_name: str) -> dict[str, Any] | None:
         data: dict[str, Any] | None = await self._maybe(f"/repos/{full_name}")

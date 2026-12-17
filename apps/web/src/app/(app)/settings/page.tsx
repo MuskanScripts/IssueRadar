@@ -120,6 +120,15 @@ export default function SettingsPage() {
       </section>
       <PreferencesForm />
       <section className="rounded-lg border border-line bg-surface p-5">
+        <h2 className="mb-1 font-semibold">Get ready to contribute</h2>
+        <p className="mb-1 text-sm text-ink-2">
+          GitHub access, the name and email on your commits, your computer, and what Start working does.
+        </p>
+        <Link href="/setup" className="underline">
+          Open your setup
+        </Link>
+      </section>
+      <section className="rounded-lg border border-line bg-surface p-5">
         <h2 className="mb-1 font-semibold">Level, skills and starter packs</h2>
         <Link href="/onboarding" className="underline">
           Change them

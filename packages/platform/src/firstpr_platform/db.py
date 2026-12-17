@@ -462,6 +462,31 @@ class Notification(Base):
     emailed_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
 
 
+class SetupSettings(Base):
+    """The one-time setup (/setup): commit identity, computer and Start working defaults.
+
+    No row means the user has not done it yet. Never holds a password or a token.
+    """
+
+    __tablename__ = "setup_settings"
+
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    commit_name: Mapped[str] = mapped_column(String(100))
+    commit_email: Mapped[str] = mapped_column(String(254))
+    # windows, macos or linux (firstpr_platform.setup.SYSTEMS).
+    system: Mapped[str] = mapped_column(String(10))
+    # https, ssh or gh.
+    clone_method: Mapped[str] = mapped_column(String(10))
+    projects_folder: Mapped[str] = mapped_column(String(300))
+    editor: Mapped[str] = mapped_column(String(20))
+    # ask, codespace or local.
+    start_default: Mapped[str] = mapped_column(String(10), default="ask")
+    branch_pattern: Mapped[str] = mapped_column(String(100), default="firstpr/{number}-{title}")
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, onupdate=utcnow)
+
+
 class EmailPrefs(Base):
     """Email settings. No row means the defaults: email on, digest on."""
 

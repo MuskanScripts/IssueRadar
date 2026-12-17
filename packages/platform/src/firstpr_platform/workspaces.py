@@ -12,7 +12,6 @@ with clone instructions instead of failing.
 from __future__ import annotations
 
 import asyncio
-import re
 from collections.abc import Awaitable, Callable
 from datetime import timedelta
 from typing import Any
@@ -20,6 +19,7 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from firstpr_platform import setup
 from firstpr_platform.db import Workspace, utcnow
 from firstpr_platform.github_user import GitHubError, UserGitHub
 
@@ -54,8 +54,8 @@ def new_steps(mode: str) -> list[dict[str, str]]:
 
 
 def branch_name(number: int, title: str) -> str:
-    slug = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:40].rstrip("-")
-    return f"firstpr/{number}-{slug}" if slug else f"firstpr/{number}"
+    """The branch with the default pattern (setup.DEFAULT_BRANCH)."""
+    return setup.branch_name(number, title)
 
 
 async def open_prs(db: AsyncSession, user_id: int) -> int:
@@ -184,7 +184,10 @@ async def start(
         ws.base_sha = upstream_sha or sha
 
         await step("branch", "running")
-        ws.branch = ws.branch or branch_name(ws.number, ws.issue_title)
+        if not ws.branch:
+            # The pattern from the user's setup, or firstpr/{number}-{title}.
+            pattern = await setup.branch_pattern_for(db, ws.user_id)
+            ws.branch = setup.branch_name(ws.number, ws.issue_title, pattern, login)
         if await gh.branch_sha(fork, ws.branch) is None:
             if ws.base_sha is None:
                 raise StepFailed("branch", f"Could not read {ws.base_branch} on {fork}.")

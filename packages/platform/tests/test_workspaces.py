@@ -10,7 +10,7 @@ from fake_user_github import FakeUserGitHub
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from firstpr_platform import workspaces
-from firstpr_platform.db import Base, User, Workspace, session_factory
+from firstpr_platform.db import Base, SetupSettings, User, Workspace, session_factory
 from firstpr_platform.github_user import UserGitHub
 
 UPSTREAM = "pallets/flask"
@@ -144,3 +144,24 @@ def test_branch_names() -> None:
         == "firstpr/7-add-no-color-support-cli"
     )
     assert workspaces.branch_name(7, "!!!") == "firstpr/7"
+
+
+async def test_the_branch_follows_the_pattern_from_setup(
+    db: AsyncSession, github: FakeUserGitHub
+) -> None:
+    db.add(
+        SetupSettings(
+            user_id=1,
+            commit_name="Muskan",
+            commit_email="m@example.com",
+            system="linux",
+            clone_method="https",
+            projects_folder="~/projects",
+            editor="vim",
+            start_default="ask",
+            branch_pattern="{login}/{number}-{title}",
+        )
+    )
+    await db.commit()
+    ws = await run(db, github, mode="local")
+    assert ws.branch == "muskanscripts/42-docs-fix-the-broken-link"

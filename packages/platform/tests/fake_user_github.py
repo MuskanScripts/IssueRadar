@@ -20,6 +20,13 @@ class FakeUserGitHub:
     def __init__(self, login: str = "MuskanScripts") -> None:
         self.login = login
         self.installed = True
+        # What the installation was granted, as GitHub lists it.
+        self.permissions = {
+            "administration": "write",
+            "contents": "write",
+            "pull_requests": "write",
+        }
+        self.repository_selection = "all"
         self.calls: list[tuple[str, str]] = []
         self.repos: dict[str, dict[str, Any]] = {}
         self.branches: dict[str, dict[str, str]] = {}  # repo -> branch -> sha
@@ -57,10 +64,13 @@ class FakeUserGitHub:
         body = json.loads(request.content) if request.content else {}
 
         if path == "/user/installations":
-            account = {"login": self.login}
-            return httpx.Response(
-                200, json={"installations": [{"account": account}] if self.installed else []}
-            )
+            found = {
+                "account": {"login": self.login},
+                "permissions": self.permissions,
+                "repository_selection": self.repository_selection,
+                "html_url": "https://github.com/settings/installations/99",
+            }
+            return httpx.Response(200, json={"installations": [found] if self.installed else []})
         match = re.fullmatch(r"/user/codespaces/([^/]+)", path)
         if match:
             space = self.codespaces.get(match.group(1))
