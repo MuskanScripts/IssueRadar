@@ -1027,7 +1027,11 @@ async def refresh_trending(ctx: dict[str, Any]) -> str:
             phase("rank")
             settings = ctx["settings"]
             added = await trending.feed_catalogue(
-                db, now, settings.trending_catalogue_per_day, settings.trending_catalogue_cap
+                db,
+                now,
+                settings.trending_catalogue_per_day,
+                settings.trending_catalogue_cap,
+                rotate=settings.trending_catalogue_rotate_per_day,
             )
             await db.commit()
         # What this run changed in each window's ranking, for "nothing changed" on /trending.

@@ -1,3 +1,4 @@
+import { NewRepoTag } from "@/components/result-note";
 import Link from "next/link";
 import { issuePath, logEvent, type Issue, type Level } from "@/lib/api";
 import { KINDS } from "@/lib/explore-filters";
@@ -96,6 +97,7 @@ export function IssueRow({
         </span>
         <StateBadge issue={issue} />
         <FitBadge fit={issue.fit} />
+        {issue.repo_new ? <NewRepoTag /> : null}
         {issue.held_by_you ? (
           <span className="rounded-full border border-accent/40 px-2 py-0.5 text-xs font-semibold text-accent">
             Your pick

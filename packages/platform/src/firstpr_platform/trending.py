@@ -538,6 +538,7 @@ async def feed_catalogue(
     per_day: int = promote.TRENDING_PER_DAY,
     cap: int = promote.TRENDING_CAP,
     min_good_first: int = promote.MIN_FREE_ISSUES,
+    rotate: int = promote.ROTATE_PER_DAY,
 ) -> list[str]:
     """Add the week's top trending repos that have beginner issues to the shared catalogue.
 
@@ -545,6 +546,9 @@ async def feed_catalogue(
     already in the catalogue, or opted out, are left alone. They join on trial:
     the catalogue's one rule (firstpr_platform.promote) retires those that still
     fail the bar a week later.
+
+    Once `cap` is reached, up to `rotate` a day are swapped: the trending repos
+    with the lowest health leave (promote.leaving_order), one for each repo that joins.
     """
     if per_day <= 0 or cap <= 0:
         return []
@@ -559,9 +563,21 @@ async def feed_catalogue(
         .select_from(CatalogueRepo)
         .where(CatalogueRepo.source == promote.TRENDING, CatalogueRepo.added_at >= today)
     )
-    room = min(per_day - (added_today or 0), cap - (total or 0))
+    full = (total or 0) >= cap
+    room = (
+        rotate - (added_today or 0)
+        if full
+        else min(per_day - (added_today or 0), cap - (total or 0))
+    )
     if room <= 0:
         return []
+    leaving: list[str] = []
+    if full:
+        entries = await promote.overview(db)
+        leaving = [e.full_name for e in promote.leaving_order(entries, now)[:room]]
+        room = len(leaving)
+        if room == 0:
+            return []
     known = {n.lower() for n in await db.scalars(select(CatalogueRepo.full_name))}
     rows = await db.execute(
         select(TrendingRepo.full_name)
@@ -583,5 +599,10 @@ async def feed_catalogue(
         db.add(CatalogueRepo(full_name=name, source=promote.TRENDING, added_at=now))
         known.add(name.lower())
         added.append(name)
+    # One leaves for each one that joined, so a day with nothing new removes nothing.
+    for name in leaving[: len(added)]:
+        row = await db.get(CatalogueRepo, name)
+        if row is not None:
+            await db.delete(row)
     await db.flush()
     return added

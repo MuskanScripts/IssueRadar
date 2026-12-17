@@ -60,6 +60,9 @@ class Settings(BaseSettings):
     # are the catalogue's one rule (firstpr_platform.promote).
     trending_catalogue_per_day: int = promote.TRENDING_PER_DAY
     trending_catalogue_cap: int = promote.TRENDING_CAP
+    # Once the cap is reached: this many new trending repos a day, each replacing the
+    # trending repo with the lowest health (kept and new ones are never replaced).
+    trending_catalogue_rotate_per_day: int = promote.ROTATE_PER_DAY
 
     # Personal syncs only run for people who used the site in this many days.
     active_days: int = 14

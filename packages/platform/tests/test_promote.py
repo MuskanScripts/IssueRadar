@@ -11,7 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from firstpr_platform import promote
-from firstpr_platform.db import Base, CatalogueRepo, IssueCard, RepoSync, session_factory
+from firstpr_platform.db import Base, CatalogueRepo, IssueCard, RepoSync, Watch, session_factory
 
 NOW = datetime(2026, 12, 10, 12, 0, tzinfo=UTC)
 
@@ -135,3 +135,39 @@ async def test_weak_repos_are_retired_after_their_trial(db: AsyncSession) -> Non
     # Still on trial, pack repos, healthy repos, repos not synced yet, and opt-outs stay.
     assert left == {"weak/new", "weak/pack", "good/trending", "unsynced/trending", "shy/trending"}
     assert await promote.retire_weak(db, NOW) == []
+
+
+async def trending_repos(db: AsyncSession, healths: dict[str, int], days_ago: int = 10) -> None:
+    for name, health in healths.items():
+        db.add(
+            CatalogueRepo(
+                full_name=name, source="trending", added_at=NOW - timedelta(days=days_ago)
+            )
+        )
+        db.add_all(cards(name, 3, health))
+    await db.commit()
+
+
+async def test_the_catalogue_is_listed_healthiest_first(db: AsyncSession) -> None:
+    await trending_repos(db, {"t/low": 40, "t/high": 90})
+    db.add(CatalogueRepo(full_name="p/pack", source="pack"))  # not synced yet
+    await db.commit()
+    names = [e.full_name for e in await promote.overview(db)]
+    assert names == ["t/high", "t/low", "p/pack"]
+
+
+async def test_kept_and_new_repos_never_rotate_out(db: AsyncSession) -> None:
+    await trending_repos(db, {"t/low": 40, "t/mid": 60, "t/high": 90, "t/kept": 10})
+    await trending_repos(db, {"t/new": 5}, days_ago=1)
+    db.add(CatalogueRepo(full_name="p/pack", source="pack", added_at=NOW - timedelta(days=30)))
+    db.add_all(cards("p/pack", 3, 1))
+    db.add(Watch(user_id=1, repo_full_name="T/Kept"))
+    await db.commit()
+    order = [e.full_name for e in promote.leaving_order(await promote.overview(db), NOW)]
+    assert order == ["t/low", "t/mid", "t/high"]
+    # Below the cap nothing is leaving; at the cap the two lowest are.
+    assert await promote.leaving_next(db, NOW) == []
+    for i in range(promote.TRENDING_CAP):
+        db.add(CatalogueRepo(full_name=f"filler/{i}", source="trending", added_at=NOW))
+    await db.commit()
+    assert await promote.leaving_next(db, NOW) == ["t/low", "t/mid"]

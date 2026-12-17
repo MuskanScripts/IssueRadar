@@ -20,6 +20,12 @@ archived, and not opted out by its maintainers.
 Community and trending repos that still fail the bar TRIAL after joining are
 retired (retire_weak), which also makes room under the trending cap. Pack and
 admin repos are never retired automatically; admins can still remove any repo.
+
+Once the trending slots are full, they rotate so there is always something new:
+each day ROTATE_PER_DAY new trending repos join and the same number of trending
+repos with the lowest health leave (leaving_next). A repo someone keeps (adds to
+My repos) never leaves this way, and neither does one that joined in the last
+GRACE, so a new repo gets time to show what it is like.
 """
 
 from __future__ import annotations
@@ -31,7 +37,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from firstpr_platform import plan
-from firstpr_platform.db import CatalogueRepo, IssueCard, RepoSync
+from firstpr_platform.db import CatalogueRepo, IssueCard, RepoSync, Watch
 
 COMMUNITY = "community"
 TRENDING = "trending"
@@ -44,6 +50,10 @@ MIN_FREE_ISSUES = 3
 # Trending repos join on trial: this many a day, this many at most.
 TRENDING_PER_DAY = 5
 TRENDING_CAP = 50
+# When the trending slots are full: this many leave and this many join each day.
+ROTATE_PER_DAY = 2
+# A repo that joined less than this long ago is "new", and never rotated out.
+GRACE = timedelta(days=3)
 # How long a community or trending repo may fail the bar before it is retired.
 TRIAL = timedelta(days=7)
 OPEN_STATES = ("free", "likely_free")
@@ -187,3 +197,99 @@ async def retire_weak(db: AsyncSession, now: datetime) -> list[str]:
     if retired:
         await db.commit()
     return retired
+
+
+@dataclass
+class CatalogueEntry:
+    full_name: str
+    source: str
+    added_at: datetime
+    analysed: bool
+    health: int | None
+    free_issues: int
+    language: str | None
+    stars: int | None
+    # How many people keep it in My repos.
+    keepers: int
+
+
+async def overview(db: AsyncSession) -> list[CatalogueEntry]:
+    """Every repo in the catalogue (opted-out ones left out), healthiest first.
+
+    Three queries, whatever the size of the catalogue; nothing from GitHub.
+    """
+    rows = list(await db.scalars(select(CatalogueRepo).where(CatalogueRepo.opted_out_at.is_(None))))
+    stats = {
+        key: (health, free or 0, language, stars)
+        for key, health, free, language, stars in (
+            await db.execute(
+                select(
+                    func.lower(IssueCard.repo_full_name),
+                    func.max(IssueCard.health),
+                    func.count(IssueCard.id).filter(IssueCard.availability.in_(OPEN_STATES)),
+                    func.max(IssueCard.language),
+                    func.max(IssueCard.stars),
+                ).group_by(func.lower(IssueCard.repo_full_name))
+            )
+        ).all()
+    }
+    synced = {
+        name.lower()
+        for name in await db.scalars(
+            select(RepoSync.full_name).where(RepoSync.status.in_(("synced", "archived")))
+        )
+    }
+    keepers: dict[str, int] = dict(
+        (
+            await db.execute(
+                select(func.lower(Watch.repo_full_name), func.count(Watch.id)).group_by(
+                    func.lower(Watch.repo_full_name)
+                )
+            )
+        ).all()
+    )
+    out = []
+    for row in rows:
+        key = row.full_name.lower()
+        health, free, language, stars = stats.get(key, (None, 0, None, None))
+        out.append(
+            CatalogueEntry(
+                full_name=row.full_name,
+                source=row.source,
+                added_at=row.added_at,
+                analysed=key in stats or key in synced,
+                health=health,
+                free_issues=free,
+                language=language,
+                stars=stars,
+                keepers=int(keepers.get(key, 0)),
+            )
+        )
+    out.sort(key=lambda e: (e.health is None, -(e.health or 0), e.full_name.lower()))
+    return out
+
+
+def is_new(entry: CatalogueEntry, now: datetime) -> bool:
+    return entry.added_at > now - GRACE
+
+
+def leaving_order(entries: list[CatalogueEntry], now: datetime) -> list[CatalogueEntry]:
+    """Trending repos that may rotate out, the one to go first first.
+
+    Lowest health first (a repo with no measured health at all before any other);
+    the oldest first on a tie. Kept, new and not-yet-analysed repos are never here.
+    """
+    open_ = [
+        e
+        for e in entries
+        if e.source == TRENDING and e.analysed and e.keepers == 0 and not is_new(e, now)
+    ]
+    return sorted(open_, key=lambda e: (e.health if e.health is not None else -1, e.added_at))
+
+
+async def leaving_next(db: AsyncSession, now: datetime, count: int = ROTATE_PER_DAY) -> list[str]:
+    """The trending repos that leave at the next rotation (only when the slots are full)."""
+    entries = await overview(db)
+    if sum(e.source == TRENDING for e in entries) < TRENDING_CAP:
+        return []
+    return [e.full_name for e in leaving_order(entries, now)[:count]]

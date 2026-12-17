@@ -16,6 +16,7 @@ from firstpr_api import (
     __version__,
     admin,
     auth,
+    catalogue,
     health,
     issues,
     notifications,
@@ -114,6 +115,7 @@ def create_app(
     v1.include_router(issues.router)
     v1.include_router(search.router)
     v1.include_router(views.router)
+    v1.include_router(catalogue.router)
     v1.include_router(setup_form.router)
     v1.include_router(workspaces.router)
     v1.include_router(notifications.router)

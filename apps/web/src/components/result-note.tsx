@@ -42,6 +42,15 @@ export function NewTag() {
   );
 }
 
+/** A repo that joined the catalogue in the last few days; filled, unlike a new issue's tag. */
+export function NewRepoTag() {
+  return (
+    <span className="rounded-full bg-accent px-2 py-0.5 text-xs font-semibold text-accent-ink">
+      New repo
+    </span>
+  );
+}
+
 // ------------------------------------------------------------ "New" until the next refresh
 
 const EVENT = "firstpr-new-keys";

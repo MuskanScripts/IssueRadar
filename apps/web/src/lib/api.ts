@@ -97,6 +97,8 @@ export type Issue = {
   fit: number | null;
   why: string[];
   held_by_you: boolean;
+  /** Its repo joined the catalogue in the last few days. */
+  repo_new?: boolean;
 };
 
 export type IssueDetail = Issue & {

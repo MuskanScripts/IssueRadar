@@ -15,6 +15,7 @@ from firstpr_platform import trending
 from firstpr_platform.db import (
     Base,
     CatalogueRepo,
+    IssueCard,
     TrendingDaily,
     TrendingHourly,
     TrendingRank,
@@ -255,6 +256,48 @@ async def test_trending_repos_with_good_issues_join_the_catalogue_a_few_a_day(
     assert await trending.feed_catalogue(db, NOW, per_day=5, cap=50) == []
     sources = dict((await db.execute(select(CatalogueRepo.full_name, CatalogueRepo.source))).all())
     assert sources == {"a/fast": "trending", "b/slow": "pack"}
+
+
+async def test_a_full_catalogue_swaps_its_weakest_trending_repos_for_new_ones(
+    db: AsyncSession,
+) -> None:
+    from test_promote import cards
+
+    await seed_history(db)
+    await trending.compute_ranks(db, NOW)
+    old = NOW - timedelta(days=10)
+    for name, health in {"t/low": 40, "t/mid": 60, "t/high": 90}.items():
+        db.add(CatalogueRepo(full_name=name, source="trending", added_at=old))
+        db.add_all(cards(name, 3, health))
+    await db.commit()
+    added = await trending.feed_catalogue(db, NOW, per_day=5, cap=3, rotate=2)
+    await db.commit()
+    assert added == ["a/fast", "b/slow"]
+    names = set(await db.scalars(select(CatalogueRepo.full_name)))
+    assert names == {"a/fast", "b/slow", "t/high"}  # the two lowest left
+    # Once a day: a second run the same day changes nothing.
+    assert await trending.feed_catalogue(db, NOW, per_day=5, cap=3, rotate=2) == []
+    assert set(await db.scalars(select(CatalogueRepo.full_name))) == names
+    assert await db.scalar(select(func.count(IssueCard.id))) == 9  # cards go with the next sync
+
+
+async def test_one_leaves_per_repo_that_joins(db: AsyncSession) -> None:
+    from test_promote import cards
+
+    await seed_history(db)
+    await trending.compute_ranks(db, NOW)
+    db.add(CatalogueRepo(full_name="b/slow", source="pack"))
+    for name, health in (("t/low", 30), ("t/mid", 60)):
+        db.add(CatalogueRepo(full_name=name, source="trending", added_at=NOW - timedelta(days=9)))
+        db.add_all(cards(name, 3, health))
+    await db.commit()
+    # One candidate (a/fast): only one leaves, the lower of the two.
+    assert await trending.feed_catalogue(db, NOW, per_day=5, cap=2, rotate=2) == ["a/fast"]
+    await db.commit()
+    assert "t/low" not in set(await db.scalars(select(CatalogueRepo.full_name)))
+    # Nothing new to add: nobody leaves.
+    assert await trending.feed_catalogue(db, NOW + timedelta(days=1), cap=2, rotate=2) == []
+    assert "t/mid" in set(await db.scalars(select(CatalogueRepo.full_name)))
 
 
 def test_the_daily_searches_stay_small() -> None:

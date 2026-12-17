@@ -29,9 +29,17 @@ from firstpr_api.deps import (
     require_csrf,
 )
 from firstpr_api.settings import Settings
-from firstpr_platform import accounts, picks, plan
+from firstpr_platform import accounts, picks, plan, promote
 from firstpr_platform import changes as diffs
-from firstpr_platform.db import ACTIVE, IssueCard, Reservation, TrackedPull, User, utcnow
+from firstpr_platform.db import (
+    ACTIVE,
+    CatalogueRepo,
+    IssueCard,
+    Reservation,
+    TrackedPull,
+    User,
+    utcnow,
+)
 from firstpr_platform.github_oauth import GitHubAuthError
 from issueradar.models import Availability, TimeBucket
 
@@ -85,6 +93,8 @@ class IssueOut(BaseModel):
     fit: int | None
     why: list[str]
     held_by_you: bool
+    # Its repo joined the catalogue in the last few days (promote.GRACE).
+    repo_new: bool = False
 
 
 class Live(BaseModel):
@@ -438,8 +448,17 @@ async def explore(
             raise HTTPException(422, "Bad cursor") from None
     page = kept[start : start + limit]
     more = start + limit < len(kept)
+    new_repos = {
+        n.lower()
+        for n in await db.scalars(
+            select(CatalogueRepo.full_name).where(CatalogueRepo.added_at > utcnow() - promote.GRACE)
+        )
+    }
+    items = [issue_out(card, result, card.id in mine) for card, result in page]
+    for item in items:
+        item.repo_new = item.repo.lower() in new_repos
     return Page(
-        items=[issue_out(card, result, card.id in mine) for card, result in page],
+        items=items,
         next_cursor=_encode(key(page[-1])) if page and more else None,
         total=len(kept),
         seed=seed,

@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { LevelDots, StateBadge } from "@/components/issue-bits";
-import { NewTag } from "@/components/result-note";
+import { NewRepoTag, NewTag } from "@/components/result-note";
 import { issuePath, logEvent, type Issue } from "@/lib/api";
 import { direction, type Column, type ExploreFilters } from "@/lib/explore-filters";
 
@@ -117,7 +117,14 @@ export function ExploreTable({
                     {issue.discussion_first ? <span>Proposal first</span> : null}
                   </div>
                 </td>
-                <td className="px-3 py-2 font-mono text-ink-2">{issue.repo}</td>
+                <td className="px-3 py-2">
+                  <span className="font-mono text-ink-2">{issue.repo}</span>
+                  {issue.repo_new ? (
+                    <span className="ml-2">
+                      <NewRepoTag />
+                    </span>
+                  ) : null}
+                </td>
                 <td className="px-3 py-2">
                   <LevelDots level={issue.tier} />
                 </td>
