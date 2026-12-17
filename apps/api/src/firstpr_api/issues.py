@@ -31,7 +31,7 @@ from firstpr_api.deps import (
 from firstpr_api.settings import Settings
 from firstpr_platform import accounts, picks, plan
 from firstpr_platform import changes as diffs
-from firstpr_platform.db import ACTIVE, IssueCard, Reservation, User, utcnow
+from firstpr_platform.db import ACTIVE, IssueCard, Reservation, TrackedPull, User, utcnow
 from firstpr_platform.github_oauth import GitHubAuthError
 from issueradar.models import Availability, TimeBucket
 
@@ -44,6 +44,9 @@ PAGE_SIZE = 20
 RADAR_LIMIT = 300
 # A Refresh this soon after the last check reuses it instead of asking GitHub again.
 REUSE_SECONDS = 120
+# Check now on an issue reuses a GitHub answer this fresh.
+CHECK_REUSE_SECONDS = 60
+SIMILAR = 3
 # "Less competition": issues with at most this many comments.
 QUIET_COMMENTS = 3
 
@@ -92,6 +95,35 @@ class Live(BaseModel):
     note: str | None
 
 
+class Facts(BaseModel):
+    """What is known for sure, from GitHub and from the user's own history."""
+
+    labels: list[str]
+    # Median days to a maintainer's first reply, over reply_samples issues.
+    reply_median_days: float | None
+    reply_samples: int
+    # Outside (non-maintainer) pull requests accepted, of those decided lately. None: not measured.
+    outside_prs_accepted: int | None
+    outside_prs_decided: int | None
+    pushed_at: datetime | None
+    language: str | None
+    # The user's own level in this language, as they told us; None if not listed.
+    your_level: str | None
+    # The user's merged pull requests in repos of this language.
+    your_merged: int
+
+
+class Estimates(BaseModel):
+    """What FirstPR works out and could be wrong about."""
+
+    time_label: str
+    # Files the issue names, which are likely the ones to change.
+    likely_files: list[str]
+    fit: int | None
+    # Each part of the fit, 0 to 100: tier_fit, repo_health, stack_fit, freshness, ...
+    fit_parts: dict[str, int]
+
+
 class IssueDetail(IssueOut):
     repo_description: str | None
     availability_reasons: list[str]
@@ -102,6 +134,8 @@ class IssueDetail(IssueOut):
     refreshed_at: datetime
     held_until: datetime | None
     live: Live | None
+    facts: Facts
+    estimates: Estimates
 
 
 Slot = Literal["best", "quick", "stretch"]
@@ -548,14 +582,22 @@ async def _live(
     user: User,
     card: IssueCard,
     settings: Settings,
+    *,
+    force: bool = False,
 ) -> Live | None:
-    """The issue as GitHub has it now, when our copy is older than a few minutes."""
-    if utcnow() - card.refreshed_at < timedelta(seconds=settings.live_after_seconds):
+    """The issue as GitHub has it now, when our copy is older than a few minutes.
+
+    force (Check now) asks GitHub even when our copy is new, unless someone checked
+    in the last CHECK_REUSE_SECONDS.
+    """
+    if not force and utcnow() - card.refreshed_at < timedelta(seconds=settings.live_after_seconds):
         return None
     key = f"{LIVE_PREFIX}{card.repo_full_name.lower()}#{card.number}"
     cached = await redis.get(key)
     if cached:
-        return Live.model_validate_json(cached)
+        kept = Live.model_validate_json(cached)
+        if not force or utcnow() - kept.checked_at < timedelta(seconds=CHECK_REUSE_SECONDS):
+            return kept
     oauth, box = request.app.state.oauth, request.app.state.token_box
     if oauth is None or box is None:
         return None
@@ -598,17 +640,7 @@ async def _live(
     return live
 
 
-@router.get("/issues/{owner}/{name}/{number}", response_model=IssueDetail)
-async def issue_page(
-    owner: str,
-    name: str,
-    number: int,
-    request: Request,
-    user: User = Depends(current_user),  # noqa: B008
-    db: AsyncSession = Depends(get_db),  # noqa: B008
-    redis: Redis = Depends(get_redis),  # noqa: B008
-    settings: Settings = Depends(get_settings),  # noqa: B008
-) -> IssueDetail:
+async def _find_card(db: AsyncSession, owner: str, name: str, number: int) -> IssueCard:
     card = await db.scalar(
         select(IssueCard).where(
             func.lower(IssueCard.repo_full_name) == f"{owner}/{name}".lower(),
@@ -617,13 +649,74 @@ async def issue_page(
     )
     if card is None:
         raise HTTPException(404, "We do not track this issue, or it was closed.")
+    return card
+
+
+def _when(value: object) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError:
+        return None
+
+
+async def _facts(db: AsyncSession, user: User, card: IssueCard, taste: picks.Taste) -> Facts:
+    raw = card.repo_facts or {}
+    language = card.language
+    your_level = None
+    your_merged = 0
+    if language:
+        if taste.skills is not None:
+            your_level = taste.skills.level("languages", language)
+        same_language = select(func.lower(IssueCard.repo_full_name)).where(
+            func.lower(IssueCard.language) == language.lower()
+        )
+        your_merged = (
+            await db.scalar(
+                select(func.count(TrackedPull.id)).where(
+                    TrackedPull.user_id == user.id,
+                    TrackedPull.merged.is_(True),
+                    func.lower(TrackedPull.repo_full_name).in_(same_language),
+                )
+            )
+            or 0
+        )
+    decided = raw.get("outside_prs_decided")
+    return Facts(
+        labels=list(card.labels),
+        reply_median_days=raw.get("reply_median_days"),
+        reply_samples=int(raw.get("reply_samples") or 0),
+        outside_prs_accepted=raw.get("outside_prs_accepted") if decided else None,
+        outside_prs_decided=decided or None,
+        pushed_at=_when(raw.get("pushed_at")),
+        language=language,
+        your_level=your_level,
+        your_merged=your_merged,
+    )
+
+
+async def _detail(
+    request: Request,
+    db: AsyncSession,
+    redis: Redis,
+    user: User,
+    card: IssueCard,
+    settings: Settings,
+    *,
+    force: bool = False,
+) -> IssueDetail:
     taste = await picks.load_taste(db, user.id)
     hold = await db.scalar(
         select(Reservation).where(Reservation.card_id == card.id, Reservation.status == ACTIVE)
     )
     held_by_you = hold is not None and hold.user_id == user.id
     result = picks.fit(card, taste, utcnow())
-    live = await _live(request, db, redis, user, card, settings)
+    live = await _live(request, db, redis, user, card, settings, force=force)
+    if force and live is None:
+        raise HTTPException(
+            503, "Could not reach GitHub just now. Try again in a minute, or sign in again."
+        )
     base = _out(card, result, held_by_you)
     if hold is not None and not held_by_you:
         base["why"] = ["Someone else is trying this issue for the next two days."]
@@ -646,7 +739,94 @@ async def issue_page(
         refreshed_at=card.refreshed_at,
         held_until=hold.expires_at if held_by_you and hold else None,
         live=live,
+        facts=await _facts(db, user, card, taste),
+        estimates=Estimates(
+            time_label=TimeBucket(card.time_bucket).label,
+            likely_files=list(card.paths)[:8],
+            fit=base["fit"],
+            fit_parts={k: round(v * 100) for k, v in (result.parts if result else {}).items()},
+        ),
     )
+
+
+@router.get("/issues/{owner}/{name}/{number}", response_model=IssueDetail)
+async def issue_page(
+    owner: str,
+    name: str,
+    number: int,
+    request: Request,
+    user: User = Depends(current_user),  # noqa: B008
+    db: AsyncSession = Depends(get_db),  # noqa: B008
+    redis: Redis = Depends(get_redis),  # noqa: B008
+    settings: Settings = Depends(get_settings),  # noqa: B008
+) -> IssueDetail:
+    card = await _find_card(db, owner, name, number)
+    return await _detail(request, db, redis, user, card, settings)
+
+
+@router.post(
+    "/issues/{owner}/{name}/{number}/check",
+    response_model=IssueDetail,
+    dependencies=[Depends(require_csrf)],
+)
+async def check_issue(
+    owner: str,
+    name: str,
+    number: int,
+    request: Request,
+    user: User = Depends(current_user),  # noqa: B008
+    db: AsyncSession = Depends(get_db),  # noqa: B008
+    redis: Redis = Depends(get_redis),  # noqa: B008
+    settings: Settings = Depends(get_settings),  # noqa: B008
+) -> IssueDetail:
+    """Check now: read the issue on GitHub with the user's token, even if our copy is new.
+
+    A check from the last CHECK_REUSE_SECONDS (anyone's) is reused, so pressing it
+    again does not ask GitHub twice.
+    """
+    card = await _find_card(db, owner, name, number)
+    return await _detail(request, db, redis, user, card, settings, force=True)
+
+
+def similarity(card: IssueCard, other: IssueCard) -> int:
+    """How alike two issues are: same repo, language, kind, level and shared labels."""
+    score = 0
+    if other.repo_full_name.lower() == card.repo_full_name.lower():
+        score += 3
+    if card.language and (other.language or "").lower() == card.language.lower():
+        score += 2
+    if other.issue_type == card.issue_type:
+        score += 2
+    if other.tier == card.tier:
+        score += 1
+    score += len({x.lower() for x in card.labels} & {x.lower() for x in other.labels})
+    return score
+
+
+@router.get("/issues/{owner}/{name}/{number}/similar", response_model=list[IssueOut])
+async def similar_issues(
+    owner: str,
+    name: str,
+    number: int,
+    user: User = Depends(current_user),  # noqa: B008
+    db: AsyncSession = Depends(get_db),  # noqa: B008
+) -> list[IssueOut]:
+    """Up to SIMILAR open issues like this one that the user could take, most alike first."""
+    card = await _find_card(db, owner, name, number)
+    taste = await picks.load_taste(db, user.id)
+    everything = picks.Taste(
+        level=taste.level, skills=taste.skills, timezone=taste.timezone, prefs=taste.prefs
+    )
+    rows = await picks.ranked(db, user.id, everything, utcnow())
+    scored = [
+        (similarity(card, other), result.score, other, result)
+        for other, result in rows
+        if other.id != card.id
+    ]
+    # At least the same language or kind, so "similar" means something.
+    scored = [row for row in scored if row[0] >= 2]
+    scored.sort(key=lambda row: (-row[0], -row[1], row[2].id))
+    return [issue_out(other, result) for _, _, other, result in scored[:SIMILAR]]
 
 
 async def _card_at(db: AsyncSession, repo: str, number: int) -> IssueCard:

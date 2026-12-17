@@ -124,6 +124,19 @@ def test_unknown_parts_score_half_and_say_so(settings: Settings) -> None:
     assert any("Not enough issues" in str(r) for r in result.reasons)
 
 
+def test_health_keeps_the_numbers_behind_its_reasons(settings: Settings) -> None:
+    result = health.compute(inputs(), settings.health, NOW, issue_required_rule=False)
+    assert result.facts == {
+        "reply_median_days": 1.2,
+        "reply_samples": 4,
+        "outside_prs_accepted": 3,
+        "outside_prs_decided": 4,
+        "pushed_at": days_ago(1).isoformat(),
+    }
+    empty = health.facts(inputs(first_response_days=[], outside_pr_outcomes=[], pushed_at=None))
+    assert empty["reply_median_days"] is None and empty["pushed_at"] is None
+
+
 def test_bot_imports_count_as_accepted(settings: Settings) -> None:
     result = health.compute(
         inputs(outside_pr_outcomes=["accepted_by_bot", "accepted_by_bot", "closed"]),

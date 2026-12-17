@@ -276,6 +276,7 @@ class Enricher:
                 "score": result.score,
                 "parts": result.parts,
                 "reasons": [str(r) for r in result.reasons],
+                "facts": result.facts,
                 "flags": {
                     "cla": result.flags.cla,
                     "dco": result.flags.dco,

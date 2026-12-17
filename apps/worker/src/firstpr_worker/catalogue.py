@@ -79,6 +79,16 @@ class Card:
     health_reasons: list[str]
     checklist: list[str] = field(default_factory=list)
     repo_notes: str | None = None
+    # The numbers behind health (engine.health.facts): reply time, outside PRs, last push.
+    repo_facts: dict[str, Any] = field(default_factory=dict)
+
+
+def repo_facts(repo: Repo) -> dict[str, Any]:
+    """Health's numbers from the last enrichment, with the push date as of now."""
+    facts = dict((repo.health or {}).get("facts") or {})
+    pushed = as_utc(repo.pushed_at)
+    facts["pushed_at"] = pushed.isoformat() if pushed else facts.get("pushed_at")
+    return facts
 
 
 @dataclass
@@ -268,6 +278,7 @@ class Catalogue:
                                 discussion_first=report.difficulty.discussion_first,
                             ),
                             repo_notes=report.repo_notes,
+                            repo_facts=repo_facts(repo),
                         )
                     )
         return out

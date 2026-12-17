@@ -191,7 +191,7 @@ def add_card(
         languages=values.pop("languages", ["python"]),
         frameworks=values.pop("frameworks", []),
         domains=values.pop("domains", []),
-        paths=[],
+        paths=values.pop("paths", []),
         stars=values.pop("stars", 100),
         comments=values.pop("comments", 0),
         opened_at=now - timedelta(days=10),

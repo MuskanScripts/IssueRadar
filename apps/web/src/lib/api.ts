@@ -108,7 +108,33 @@ export type IssueDetail = Issue & {
   repo_notes: string | null;
   refreshed_at: string;
   held_until: string | null;
-  live: { checked_at: string; open: boolean; assignees: string[]; comments: number; note: string | null } | null;
+  live: LiveCheck | null;
+  facts: IssueFacts;
+  estimates: IssueEstimates;
+};
+
+/** The issue as GitHub had it at checked_at. */
+export type LiveCheck = { checked_at: string; open: boolean; assignees: string[]; comments: number; note: string | null };
+
+/** What is known for sure, from GitHub and the user's own history. */
+export type IssueFacts = {
+  labels: string[];
+  reply_median_days: number | null;
+  reply_samples: number;
+  outside_prs_accepted: number | null;
+  outside_prs_decided: number | null;
+  pushed_at: string | null;
+  language: string | null;
+  your_level: string | null;
+  your_merged: number;
+};
+
+/** What FirstPR works out, and could be wrong about. */
+export type IssueEstimates = {
+  time_label: string;
+  likely_files: string[];
+  fit: number | null;
+  fit_parts: Record<string, number>;
 };
 
 export type Slot = "best" | "quick" | "stretch";

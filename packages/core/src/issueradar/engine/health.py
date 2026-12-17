@@ -25,6 +25,7 @@ import statistics
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
+from typing import Any
 
 from issueradar.config.settings import HealthSettings
 from issueradar.engine.rules import RepoRules
@@ -59,6 +60,8 @@ class HealthResult:
     parts: dict[str, float | None]
     reasons: list[Reason] = field(default_factory=list)
     flags: RepoFlags = field(default_factory=RepoFlags)
+    # The measured numbers behind the reasons, for pages that show them as facts.
+    facts: dict[str, Any] = field(default_factory=dict)
 
 
 def outside_pr_outcome(*, merged: bool, labels: Iterable[str], rules: RepoRules) -> str:
@@ -207,4 +210,18 @@ def compute(
         parts=parts,
         reasons=reasons,
         flags=detect_flags(inputs.contributing_text, issue_required_rule),
+        facts=facts(inputs),
     )
+
+
+def facts(inputs: HealthInputs) -> dict[str, Any]:
+    """The plain numbers health is worked out from. Medians need at least one sample."""
+    replies = inputs.first_response_days
+    decided = inputs.outside_pr_outcomes
+    return {
+        "reply_median_days": round(statistics.median(replies), 1) if replies else None,
+        "reply_samples": len(replies),
+        "outside_prs_accepted": sum(1 for o in decided if o in ("merged", "accepted_by_bot")),
+        "outside_prs_decided": len(decided),
+        "pushed_at": inputs.pushed_at.isoformat() if inputs.pushed_at else None,
+    }
