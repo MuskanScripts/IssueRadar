@@ -4,9 +4,9 @@ export type NavItem = { href: string; label: string; soon?: boolean };
 export const NAV: NavItem[] = [
   { href: "/home", label: "Home" },
   { href: "/explore", label: "Explore Issues" },
-  { href: "/repositories", label: "Repositories" },
+  { href: "/repos", label: "Repositories" },
   { href: "/trending", label: "Trending" },
-  { href: "/repos", label: "My Repositories" },
+  { href: "/my-repos", label: "My Repositories" },
   { href: "/radar", label: "Radar", soon: true },
   { href: "/progress", label: "Progress" },
   { href: "/digest", label: "Daily Digest", soon: true },

@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from firstpr_api.deps import current_user, get_db
 from firstpr_platform import promote
-from firstpr_platform.db import User, Watch, utcnow
+from firstpr_platform.db import RepoProfile, User, Watch, utcnow
 
 router = APIRouter()
 
@@ -38,6 +38,7 @@ class CatalogueRepoOut(BaseModel):
     free_issues: int
     language: str | None
     stars: int | None
+    description: str | None = None
     # Joined in the last few days.
     new: bool
     # A trending repo that leaves at the next daily swap unless someone keeps it.
@@ -75,6 +76,10 @@ async def catalogue(
             select(func.lower(Watch.repo_full_name)).where(Watch.user_id == user.id)
         )
     }
+    descriptions = {
+        n.lower(): d
+        for n, d in (await db.execute(select(RepoProfile.full_name, RepoProfile.description))).all()
+    }
     return CatalogueOut(
         repos=[
             CatalogueRepoOut(
@@ -87,6 +92,7 @@ async def catalogue(
                 free_issues=e.free_issues,
                 language=e.language,
                 stars=e.stars,
+                description=descriptions.get(e.full_name.lower()),
                 new=promote.is_new(e, now),
                 leaving_next=e.full_name in leaving,
                 rotates=e.source == promote.TRENDING,

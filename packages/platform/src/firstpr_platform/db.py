@@ -154,6 +154,34 @@ class CatalogueRepo(Base):
     opt_out_checked_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
 
 
+class RepoProfile(Base):
+    """One repo as the last sync saw it, for its page: header, health parts, commits.
+
+    Written by the worker after each sync, from the engine's own copy; the page
+    never asks GitHub.
+    """
+
+    __tablename__ = "repo_profiles"
+
+    full_name: Mapped[str] = mapped_column(String(200), primary_key=True)
+    description: Mapped[str | None] = mapped_column(Text)
+    html_url: Mapped[str | None] = mapped_column(String(500))
+    language: Mapped[str | None] = mapped_column(String(100))
+    stars: Mapped[int] = mapped_column(Integer, default=0)
+    forks: Mapped[int] = mapped_column(Integer, default=0)
+    archived: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Health 0-100 and its parts 0-1 (None: not enough data), as the engine computed them.
+    health: Mapped[int | None] = mapped_column(Integer)
+    health_parts: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    health_reasons: Mapped[list[str]] = mapped_column(JSON, default=list)
+    facts: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    tooling: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    # Commits a week, oldest first; None while GitHub has not counted them.
+    weekly_commits: Mapped[list[int] | None] = mapped_column(JSON)
+    health_computed_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, onupdate=utcnow)
+
+
 class RepoSync(Base):
     """The last sync of each repo, for the admin page."""
 

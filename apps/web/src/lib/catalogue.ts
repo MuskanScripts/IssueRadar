@@ -10,6 +10,7 @@ export type CatalogueRepo = {
   free_issues: number;
   language: string | null;
   stars: number | null;
+  description?: string | null;
   new: boolean;
   leaving_next: boolean;
   rotates: boolean;
@@ -35,18 +36,49 @@ export const VIEWS: Record<View, string> = {
   kept: "Kept by you",
 };
 
-/** The repos one view shows, in the order the server gave (healthiest first). */
-export function showRepos(repos: CatalogueRepo[], view: View, query: string): CatalogueRepo[] {
+export type Sort = "health" | "stars" | "issues";
+export const SORTS: Record<Sort, string> = { health: "Health", stars: "Stars", issues: "Open good issues" };
+
+export type Browse = { view: View; query: string; language: string; minHealth: number; sort: Sort };
+export const BROWSE: Browse = { view: "all", query: "", language: "", minHealth: 0, sort: "health" };
+
+/** The languages to offer, most common first. */
+export function languages(repos: CatalogueRepo[]): string[] {
+  const counts = new Map<string, number>();
+  for (const repo of repos) if (repo.language) counts.set(repo.language, (counts.get(repo.language) ?? 0) + 1);
+  return [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([name]) => name);
+}
+
+/** The repos to show with these choices. Ties keep the healthiest first. */
+export function showRepos(repos: CatalogueRepo[], browse: Partial<Browse> = {}): CatalogueRepo[] {
+  const { view, query, language, minHealth, sort } = { ...BROWSE, ...browse };
   const q = query.trim().toLowerCase();
-  return repos.filter((repo) => {
-    if (q && !repo.full_name.toLowerCase().includes(q) && !(repo.language ?? "").toLowerCase().includes(q))
+  const kept = repos.filter((repo) => {
+    if (
+      q &&
+      !repo.full_name.toLowerCase().includes(q) &&
+      !(repo.language ?? "").toLowerCase().includes(q) &&
+      !(repo.description ?? "").toLowerCase().includes(q)
+    )
       return false;
+    if (language && repo.language !== language) return false;
+    if (minHealth && (repo.health ?? -1) < minHealth) return false;
     if (view === "new") return repo.new;
     if (view === "leaving") return repo.leaving_next;
     if (view === "trending") return repo.rotates;
     if (view === "kept") return repo.kept_by_you;
     return true;
   });
+  const health = (r: CatalogueRepo) => r.health ?? -1;
+  const by: Record<Sort, (r: CatalogueRepo) => number> = {
+    health,
+    stars: (r) => r.stars ?? -1,
+    issues: (r) => r.free_issues,
+  };
+  return kept
+    .map((repo, i) => ({ repo, i }))
+    .sort((a, b) => by[sort](b.repo) - by[sort](a.repo) || health(b.repo) - health(a.repo) || a.i - b.i)
+    .map(({ repo }) => repo);
 }
 
 /** One line on how the trending slots rotate, for the top of the page. */

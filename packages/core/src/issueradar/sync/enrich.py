@@ -41,6 +41,10 @@ log = logging.getLogger(__name__)
 MAX_DETAIL_PAGES = 3
 
 
+# How many weeks of commits the repo page shows.
+WEEKS = 12
+
+
 @dataclass
 class EnrichOutcome:
     finalists: int = 0
@@ -264,6 +268,7 @@ class Enricher:
         closed = await self._closed_pulls(full_name)
         languages = (await self.client.get(f"/repos/{full_name}/languages")).data or {}
         names, manifests = await self._root_files(full_name)
+        weekly = await self._weekly_commits(full_name) if not archived else None
         frameworks = self._frameworks(manifests)
         tools = tooling_engine.detect(names, manifests, contributing_text, contributing_url)
 
@@ -284,6 +289,9 @@ class Enricher:
                 "facts": result.facts,
                 # How to install and test it, and its guide's rules (engine.tooling).
                 "tooling": tools.to_dict(),
+                # Commits per week, oldest first, the last WEEKS weeks; None while GitHub
+                # is still counting (it answers 202 the first time) or cannot say.
+                "weekly_commits": weekly,
                 "flags": {
                     "cla": result.flags.cla,
                     "dco": result.flags.dco,
@@ -349,6 +357,17 @@ class Enricher:
                 if text:
                     texts[str(name)] = text
         return names, texts
+
+    async def _weekly_commits(self, full_name: str) -> list[int] | None:
+        """The last WEEKS weeks of commits on the default branch (one call)."""
+        try:
+            data = (await self.client.get(f"/repos/{full_name}/stats/participation")).data
+        except NotFound:
+            return None
+        counts = (data or {}).get("all") if isinstance(data, dict) else None
+        if not isinstance(counts, list) or len(counts) < WEEKS:
+            return None
+        return [int(c) for c in counts[-WEEKS:]]
 
     def _frameworks(self, manifests: dict[str, str]) -> list[str]:
         names: set[str] = set()

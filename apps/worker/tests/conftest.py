@@ -61,6 +61,7 @@ class FakeCatalogue:
         self.time_budgets: list[float | None] = []
         # What cards() returns for each repo; repos not listed have no open issues.
         self.issues: dict[str, list[Card]] = {}
+        self.repo_profiles: dict[str, dict[str, Any]] = {}
         self.pulls: list[Tracked] = []
         self.track_calls: list[tuple[str, list[tuple[str, int]], bool]] = []
 
@@ -77,6 +78,9 @@ class FakeCatalogue:
         """Pull request statuses: whatever the test put in `self.pulls`."""
         self.track_calls.append((login, list(known), discover))
         return TrackResult(pulls=list(self.pulls))
+
+    def profiles(self, repos: set[str]) -> dict[str, dict[str, Any]]:
+        return {n: p for n, p in self.repo_profiles.items() if n in repos}
 
     def cards(self, repos: set[str]) -> dict[str, list[Card]]:
         return {name: list(self.issues.get(name, [])) for name in repos}

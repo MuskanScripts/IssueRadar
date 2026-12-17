@@ -93,6 +93,27 @@ def repo_facts(repo: Repo) -> dict[str, Any]:
     return facts
 
 
+def repo_profile(repo: Repo) -> dict[str, Any]:
+    health = repo.health or {}
+    weekly = health.get("weekly_commits")
+    return {
+        "full_name": repo.full_name,
+        "description": repo.description,
+        "html_url": repo.html_url,
+        "language": repo.language,
+        "stars": repo.stars or 0,
+        "forks": repo.forks or 0,
+        "archived": bool(repo.archived or repo.disabled),
+        "health": health.get("score"),
+        "health_parts": dict(health.get("parts") or {}),
+        "health_reasons": [str(r) for r in health.get("reasons") or []],
+        "facts": repo_facts(repo),
+        "tooling": dict(health.get("tooling") or {}),
+        "weekly_commits": [int(c) for c in weekly] if isinstance(weekly, list) else None,
+        "health_computed_at": as_utc(repo.health_computed_at),
+    }
+
+
 @dataclass
 class Tracked:
     facts: PullFacts
@@ -220,6 +241,21 @@ class Catalogue:
             "paused": report.status == "interrupted",
         }
         return SyncResult(report.status, report.outcomes, report.message, budget)
+
+    def profiles(self, repos: set[str]) -> dict[str, dict[str, Any]]:
+        """What each repo's page shows, from the engine's copy (no GitHub calls).
+
+        Keys are the fields of firstpr_platform.db.RepoProfile; repos the engine has
+        not seen are left out.
+        """
+        wanted = {r.lower() for r in repos}
+        if not wanted:
+            return {}
+        out: dict[str, dict[str, Any]] = {}
+        with self.db.sessions() as session:
+            for repo in session.scalars(select(Repo).where(func.lower(Repo.full_name).in_(wanted))):
+                out[repo.full_name] = repo_profile(repo)
+        return out
 
     def cards(self, repos: set[str]) -> dict[str, list[Card]]:
         """Every open issue of these repos with the engine's verdicts, by repo.

@@ -37,6 +37,7 @@ from firstpr_platform.db import (
     IssueCard,
     Notification,
     Profile,
+    RepoProfile,
     RepoSync,
     Session,
     TrackedPull,
@@ -190,11 +191,24 @@ async def _store_cards(ctx: dict[str, Any], by_repo: dict[str, list[Card]]) -> i
     return stored
 
 
+async def _store_profiles(ctx: dict[str, Any], names: set[str]) -> int:
+    """Save each repo's page data (header, health parts, weekly commits)."""
+    profiles = await asyncio.to_thread(ctx["catalogue"].profiles, names)
+    if not profiles:
+        return 0
+    async with ctx["db"]() as db:
+        for values in profiles.values():
+            await db.merge(RepoProfile(**values, updated_at=utcnow()))
+        await db.commit()
+    return len(profiles)
+
+
 async def _export(ctx: dict[str, Any], result: SyncResult) -> None:
     names = {o.full_name for o in result.outcomes if o.status in ("synced", "archived")}
     if names:
         by_repo = await asyncio.to_thread(ctx["catalogue"].cards, names)
         await _store_cards(ctx, by_repo)
+        await _store_profiles(ctx, names)
 
 
 async def refresh_cards(ctx: dict[str, Any]) -> int:
@@ -203,6 +217,7 @@ async def refresh_cards(ctx: dict[str, Any]) -> int:
         sync_plan = await plan.build(db)
     names = sync_plan.app | {r for repos in sync_plan.by_user.values() for r in repos}
     by_repo = await asyncio.to_thread(ctx["catalogue"].cards, names)
+    await _store_profiles(ctx, names)
     return await _store_cards(ctx, by_repo)
 
 

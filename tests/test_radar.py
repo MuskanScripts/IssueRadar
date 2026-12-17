@@ -76,6 +76,7 @@ async def test_install_and_test_commands_are_stored(
     assert tools["install"] == ["python -m pip install -e ."]
     assert tools["test"] == []  # no sign of pytest, tox or nox: the page says check CONTRIBUTING
     assert tools["before"] == ["Please sign our CLA before contributing."]
+    assert repo.health["weekly_commits"] == list(range(12))
 
 
 async def test_second_sync_rereads_nothing_unchanged(

@@ -1,7 +1,7 @@
 // The Repositories page: views and the rotation line.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { showRepos, swapLine } from "../src/lib/catalogue.ts";
+import { languages, showRepos, swapLine } from "../src/lib/catalogue.ts";
 
 const repo = (full_name, extra = {}) => ({
   full_name,
@@ -30,17 +30,31 @@ const repos = [
 ];
 const names = (list) => list.map((r) => r.full_name);
 
-test("each view keeps the server's healthiest-first order", () => {
-  assert.equal(showRepos(repos, "all", "").length, 5);
-  assert.deepEqual(names(showRepos(repos, "new", "")), ["t/fresh"]);
-  assert.deepEqual(names(showRepos(repos, "leaving", "")), ["t/low"]);
-  assert.deepEqual(names(showRepos(repos, "kept", "")), ["t/kept"]);
-  assert.equal(showRepos(repos, "trending", "").length, 4);
+test("each view picks its repos", () => {
+  assert.equal(showRepos(repos).length, 5);
+  assert.deepEqual(names(showRepos(repos, { view: "new" })), ["t/fresh"]);
+  assert.deepEqual(names(showRepos(repos, { view: "leaving" })), ["t/low"]);
+  assert.deepEqual(names(showRepos(repos, { view: "kept" })), ["t/kept"]);
+  assert.equal(showRepos(repos, { view: "trending" }).length, 4);
 });
 
-test("search matches the name or the language", () => {
-  assert.deepEqual(names(showRepos(repos, "all", "rust")), ["p/pack"]);
-  assert.deepEqual(names(showRepos(repos, "all", " T/LOW ")), ["t/low"]);
+test("search matches the name, language or description", () => {
+  assert.deepEqual(names(showRepos(repos, { query: "rust" })), ["p/pack"]);
+  assert.deepEqual(names(showRepos(repos, { query: " T/LOW " })), ["t/low"]);
+  const described = [repo("d/one", { description: "A web framework" }), ...repos];
+  assert.deepEqual(names(showRepos(described, { query: "framework" })), ["d/one"]);
+});
+
+test("language, minimum health and sorting", () => {
+  assert.deepEqual(languages(repos), ["Python", "Rust"]);
+  assert.deepEqual(names(showRepos(repos, { language: "Rust" })), ["p/pack"]);
+  assert.deepEqual(names(showRepos(repos, { minHealth: 75 })), ["a/high"]);
+  assert.equal(names(showRepos(repos))[0], "a/high");
+  assert.equal(names(showRepos(repos)).at(-1), "t/low");
+  const starry = [repo("s/star", { stars: 9000, health: 20 }), ...repos];
+  assert.equal(names(showRepos(starry, { sort: "stars" }))[0], "s/star");
+  const busy = [repo("i/many", { free_issues: 40, health: 30 }), ...repos];
+  assert.equal(names(showRepos(busy, { sort: "issues" }))[0], "i/many");
 });
 
 test("the swap line says whether repos are leaving yet", () => {

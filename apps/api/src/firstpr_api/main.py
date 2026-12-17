@@ -26,6 +26,7 @@ from firstpr_api import (
     profile,
     progress,
     public,
+    repo_pages,
     search,
     setup_form,
     views,
@@ -117,6 +118,7 @@ def create_app(
     v1.include_router(search.router)
     v1.include_router(views.router)
     v1.include_router(catalogue.router)
+    v1.include_router(repo_pages.router)
     v1.include_router(setup_form.router)
     v1.include_router(workspaces.router)
     v1.include_router(local_work.router)

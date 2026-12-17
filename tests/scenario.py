@@ -131,6 +131,7 @@ def build(fake: FakeGitHub) -> None:
     ]
     fake.add(f"/repos/{REPO}/pulls?direction=desc&per_page=100&sort=updated&state=closed", closed)
     fake.add(f"/repos/{REPO}/languages", {"Python": 9000, "Shell": 100})
+    fake.add(f"/repos/{REPO}/stats/participation", {"all": [1] * 40 + list(range(12))})
     fake.add(
         f"/repos/{REPO}/contents",
         [
