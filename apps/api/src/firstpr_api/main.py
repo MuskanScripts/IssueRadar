@@ -18,6 +18,7 @@ from firstpr_api import (
     auth,
     catalogue,
     health,
+    insights,
     issues,
     local_work,
     notifications,
@@ -124,6 +125,7 @@ def create_app(
     v1.include_router(local_work.router)
     v1.include_router(notifications.router)
     v1.include_router(progress.router)
+    v1.include_router(insights.router)
     v1.include_router(public.router)
     v1.include_router(ops.router)
     v1.include_router(admin.router)

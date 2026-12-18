@@ -51,8 +51,13 @@ def time_for(score: int, settings: DifficultySettings) -> TimeBucket:
 
 
 def issue_type(issue: IssueContext, settings: DifficultySettings) -> IssueType:
-    labels = " ".join(issue.labels).lower()
-    text = f"{issue.title}\n{labels}"
+    return kind_of_change(issue.title, issue.labels)
+
+
+def kind_of_change(title: str, labels: list[str] | tuple[str, ...] = ()) -> IssueType:
+    """The kind of change an issue or pull request is about, from its title and labels."""
+    labels_text = " ".join(labels).lower()
+    text = f"{title}\n{labels_text}"
     checks = [
         (IssueType.DOCS, ["documentation", "docs", "typo", "readme"]),
         (IssueType.TESTS, ["test", "tests", "testing", "coverage"]),
@@ -64,7 +69,7 @@ def issue_type(issue: IssueContext, settings: DifficultySettings) -> IssueType:
     for kind, words in checks:
         if contains_any(text, words):
             return kind
-    return IssueType.BUG if "bug" in labels else IssueType.FEATURE
+    return IssueType.BUG if "bug" in labels_text else IssueType.FEATURE
 
 
 def _fmt(points: int) -> str:
